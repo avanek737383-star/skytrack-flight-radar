@@ -1,0 +1,624 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>SkyTrack | Ad-Free Live Flight Radar</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="theme-color" content="#0b111e">
+
+  <!-- Leaflet CSS & JS -->
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin=""/>
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
+
+  <style>
+    :root {
+      color-scheme: light dark;
+      --bg: #0b111e;
+      --card: rgba(15, 23, 42, 0.94);
+      --border: rgba(56, 189, 248, 0.3);
+      --accent: #38bdf8;
+      --gold: #fbbf24;
+      --green: #4ade80;
+      --text: #f8fafc;
+      --text-muted: #94a3b8;
+      --safe-top: env(safe-area-inset-top, 0px);
+      --safe-bottom: env(safe-area-inset-bottom, 0px);
+    }
+
+
+    * { box-sizing: border-box; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; user-select: none; }
+
+    body {
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      height: 100vh;
+      width: 100vw;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+    }
+
+    /* TOP BAR */
+    #top-bar {
+      background: var(--card);
+      backdrop-filter: blur(14px);
+      -webkit-backdrop-filter: blur(14px);
+      border-bottom: 1px solid var(--border);
+      padding: calc(var(--safe-top) + 8px) 14px 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      z-index: 1000;
+      box-shadow: 0 4px 20px rgba(0,0,0,0.6);
+      flex-shrink: 0;
+    }
+
+    .top-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; }
+    .brand-title { font-weight: 800; font-size: 1.05rem; color: #fff; display: flex; align-items: center; gap: 6px; min-width: 0; }
+    .brand-words { display: flex; flex-direction: column; line-height: 1.02; }
+    .brand-badge {
+      background: rgba(56, 189, 248, 0.18); color: var(--accent); border: 1px solid var(--accent);
+      border-radius: 4px; font-size: 0.62rem; font-weight: 800; padding: 2px 5px; white-space: nowrap;
+    }
+
+    .hud-btn {
+      background: rgba(255, 255, 255, 0.08); border: 1px solid rgba(255, 255, 255, 0.2);
+      color: var(--text); padding: 6px 11px; border-radius: 20px; font-size: 0.76rem; font-weight: 600;
+      display: inline-flex; align-items: center; gap: 4px; cursor: pointer; white-space: nowrap; flex-shrink: 0;
+    }
+    @media (max-width: 430px) {
+      #top-bar { padding-left: 10px; padding-right: 10px; }
+      .top-row { gap: 4px; }
+      .brand-title { font-size: 0.96rem; gap: 4px; }
+      .brand-badge { font-size: 0.54rem; padding: 2px 4px; }
+      .hud-btn { padding: 5px 7px; font-size: 0.68rem; gap: 3px; }
+    }
+
+    .search-row { display: flex; gap: 8px; align-items: center; }
+    .search-input {
+      flex: 1; min-width: 0; background: rgba(255, 255, 255, 0.06); border: 1px solid rgba(255, 255, 255, 0.15);
+      color: white; padding: 7px 12px; border-radius: 8px; font-size: 0.82rem; outline: none;
+    }
+    .search-input:focus { border-color: var(--accent); }
+
+    .stat-pill {
+      background: rgba(0, 0, 0, 0.4); border: 1px solid rgba(255, 255, 255, 0.1);
+      border-radius: 8px; padding: 6px 10px; font-size: 0.75rem; font-weight: 700; color: var(--accent);
+    }
+
+    /* MAP */
+    #map-wrapper { flex: 1; position: relative; width: 100%; height: 100%; }
+    #map { width: 100%; height: 100%; background: #070b14; }
+
+    .map-controls-group {
+      position: absolute; bottom: calc(var(--safe-bottom) + 155px); right: 14px;
+      display: flex; flex-direction: column; gap: 8px; z-index: 990;
+    }
+
+    .map-btn {
+      width: 44px; height: 44px; background: var(--card); border: 1px solid var(--border);
+      border-radius: 12px; color: var(--accent); font-size: 1.2rem; display: flex;
+      align-items: center; justify-content: center; cursor: pointer; box-shadow: 0 4px 15px rgba(0,0,0,0.6);
+    }
+
+    .plane-icon-wrapper { width: 32px; height: 32px; display: flex; align-items: center; justify-content: center; }
+    .plane-svg { width: 24px; height: 24px; transform-origin: 50% 50%; filter: drop-shadow(0 2px 4px rgba(0,0,0,0.8)); }
+
+    /* GENERIC CATCH-ALL SUMMARY BAR (WHEN NO FLIGHT SELECTED) */
+    #summary-bar {
+      position: fixed; bottom: 0; left: 0; right: 0;
+      background: var(--card); backdrop-filter: blur(16px); -webkit-backdrop-filter: blur(16px);
+      border-top: 1.5px solid var(--border); border-radius: 20px 20px 0 0;
+      padding: 12px 14px calc(var(--safe-bottom) + 12px);
+      display: flex; flex-direction: column; gap: 8px; z-index: 1000;
+      box-shadow: 0 -4px 20px rgba(0,0,0,0.5);
+    }
+
+    .summary-grid {
+      display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px;
+      background: rgba(0, 0, 0, 0.4); padding: 8px; border-radius: 10px;
+    }
+
+    .sum-box { display: flex; flex-direction: column; align-items: center; text-align: center; }
+    .sum-label { font-size: 0.6rem; font-weight: 700; text-transform: uppercase; color: var(--text-muted); }
+    .sum-val { font-size: 0.85rem; font-weight: 800; font-family: monospace; color: var(--accent); }
+
+    /* DETAILED FLIGHT DRAWER (EXPANDS ON SELECTION) */
+    #flight-drawer {
+      position: fixed; bottom: 0; left: 0; right: 0;
+      background: var(--card); backdrop-filter: blur(16px); -webkit-backdrop-filter: blur(16px);
+      border-top: 1.5px solid var(--border); border-radius: 20px 20px 0 0;
+      padding: 16px 16px calc(var(--safe-bottom) + 16px);
+      display: none; flex-direction: column; gap: 10px; z-index: 2000;
+      box-shadow: 0 -8px 30px rgba(0,0,0,0.7); animation: slideUp 0.25s ease;
+    }
+
+    .drawer-header { display: flex; align-items: center; justify-content: space-between; }
+    .drawer-callsign { font-size: 1.35rem; font-weight: 800; color: #fff; }
+    .drawer-country { font-size: 0.75rem; color: var(--text-muted); font-weight: 600; }
+
+    .drawer-grid {
+      display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px;
+      background: rgba(0, 0, 0, 0.4); padding: 10px; border-radius: 12px;
+    }
+
+    .drawer-metric { display: flex; flex-direction: column; align-items: center; text-align: center; }
+    .drawer-metric-label { font-size: 0.65rem; font-weight: 700; text-transform: uppercase; color: var(--text-muted); }
+    .drawer-metric-val { font-size: 1rem; font-weight: 800; font-family: monospace; color: var(--accent); }
+
+    .user-heading-rotor { width:36px; height:36px; transform-origin:50% 50%; }
+    #drawer-vr { font-size:0.78rem; overflow-wrap:anywhere; }
+    #compass-status { font-size:0.7rem; color:var(--text-muted); }
+    @keyframes slideUp { from { transform: translateY(100%); } to { transform: translateY(0); } }
+    .leaflet-bottom.leaflet-left { bottom: calc(var(--safe-bottom) + 115px) !important; left: 14px !important; }
+      @media (prefers-color-scheme: light) {
+      :root {
+        --bg: #eef4f8;
+        --card: rgba(255, 255, 255, 0.94);
+        --border: rgba(2, 132, 199, 0.32);
+        --accent: #0284c7;
+        --gold: #b45309;
+        --green: #16a34a;
+        --text: #0f172a;
+        --text-muted: #64748b;
+      }
+      .brand-title { color: var(--text); }
+      .drawer-callsign { color: var(--text); }
+      .hud-btn { background: rgba(15, 23, 42, 0.06); border-color: rgba(15, 23, 42, 0.22); }
+      .search-input { background: #ffffff; border-color: rgba(15, 23, 42, 0.2); color: var(--text); }
+      .stat-pill { background: rgba(255, 255, 255, 0.7); border-color: rgba(15, 23, 42, 0.14); }
+      .summary-grid, .drawer-grid { background: rgba(15, 23, 42, 0.05); }
+      #top-bar { box-shadow: 0 4px 20px rgba(15,23,42,0.14); }
+      #summary-bar { box-shadow: 0 -4px 20px rgba(15,23,42,0.14); }
+      #flight-drawer { box-shadow: 0 -8px 30px rgba(15,23,42,0.2); }
+      .map-btn { box-shadow: 0 4px 15px rgba(15,23,42,0.2); }
+      .search-input::placeholder { color: var(--text-muted); }
+      #drawer-track, #drawer-squawk { color: var(--text) !important; }
+    }
+  </style>
+</head>
+<body>
+
+  <!-- TOP BAR -->
+  <header id="top-bar">
+    <div class="top-row">
+      <div class="brand-title">
+        <span>✈️</span>
+        <span class="brand-words"><span>Sky</span><span>Track</span></span>
+      </div>
+    </div>
+
+    <div id="compass-status" role="status">Heading unavailable</div>
+    <button id="btn-enable-compass" class="hud-btn" style="display:none" type="button">Enable phone compass</button>
+    <!-- SEARCH & METRIC BAR -->
+    <div class="search-row">
+      <input id="search-input" class="search-input" type="text" placeholder="Search airline or flight (e.g. DL, UA, AA, FDX)..." />
+      <div id="stat-count" class="stat-pill">✈️ 0 In Range</div>
+    </div>
+  </header>
+
+  <!-- MAP -->
+  <main id="map-wrapper">
+    <div id="map"></div>
+    <div class="map-controls-group">
+      <button id="btn-toggle-layer" class="map-btn" title="Toggle Map Style">🗺️</button>
+      <button id="btn-recenter" class="map-btn" title="Fly to GPS">🎯</button>
+    </div>
+  </main>
+
+  <!-- GENERIC CATCH-ALL SUMMARY (WHEN NO PLANE SELECTED) -->
+  <div id="summary-bar">
+    <div style="font-size:0.75rem;font-weight:800;color:var(--text-muted);display:flex;justify-content:space-between;padding:0 2px;">
+      <span>AIRSPACE TELEMETRY OVERVIEW</span>
+      <span style="color:var(--accent);">TAP ANY AIRCRAFT TO TRACK</span>
+    </div>
+    <div class="summary-grid">
+      <div class="sum-box">
+        <span class="sum-label">Airspace</span>
+        <span id="sum-total" class="sum-val">0</span>
+      </div>
+      <div class="sum-box">
+        <span class="sum-label">Closest</span>
+        <span id="sum-closest" class="sum-val">-- NM</span>
+      </div>
+      <div class="sum-box">
+        <span class="sum-label">Max Alt</span>
+        <span id="sum-maxalt" class="sum-val">-- FT</span>
+      </div>
+      <div class="sum-box">
+        <span class="sum-label">Max Spd</span>
+        <span id="sum-maxspd" class="sum-val">-- KTS</span>
+      </div>
+    </div>
+  </div>
+
+  <!-- FLIGHT TELEMETRY DRAWER (EXPANDS ON SELECTION) -->
+  <div id="flight-drawer">
+    <div class="drawer-header">
+      <div>
+        <div id="drawer-callsign" class="drawer-callsign">DAL1422</div>
+        <div id="drawer-country" class="drawer-country">United States • ICAO 740823</div>
+      </div>
+      <button id="btn-close-drawer" style="background:none;border:none;color:#aaa;font-size:1.4rem;cursor:pointer;">✕</button>
+    </div>
+
+    <div id="drawer-status" role="status" style="font-size:0.75rem;color:var(--text-muted)"></div>
+    <div class="drawer-grid">
+      <div class="drawer-metric">
+        <span class="drawer-metric-label">Altitude</span>
+        <span id="drawer-alt" class="drawer-metric-val">34,000 FT</span>
+      </div>
+      <div class="drawer-metric">
+        <span class="drawer-metric-label">Speed</span>
+        <span id="drawer-spd" class="drawer-metric-val">460 KTS</span>
+      </div>
+      <div class="drawer-metric">
+        <span class="drawer-metric-label">Climb / Desc</span>
+        <span id="drawer-vr" class="drawer-metric-val">LEVEL</span>
+      </div>
+    </div>
+
+    <div style="display:flex;justify-content:space-between;font-size:0.75rem;color:var(--text-muted);font-family:monospace;padding:2px 4px;">
+      <div>TRACK: <span id="drawer-track" style="color:#fff;font-weight:700;">---°</span></div>
+      <div>DISTANCE: <span id="drawer-dist" style="color:var(--accent);font-weight:700;">-- NM</span></div>
+      <div>SQUAWK: <span id="drawer-squawk" style="color:#fff;font-weight:700;">----</span></div>
+    </div>
+  </div>
+
+  <script>
+    // State - Default to Georgetown Township, MI
+    let userPos = { lat: 42.8778, lon: -85.8300 };
+    let flights = [];
+    let selectedFlight = null;
+    let selectedFlightCurrent = false;
+    let flightRequestId = 0;
+    let flightSourceStatus = "live";
+    let map, userMarker, planeMarkersGroup, trailLine;
+
+    let darkLayer, satLayer, colorLayer;
+    let layerIndex = 0;
+
+    let orientationAttached = false, hasAbsoluteCompass = false, compassLiveDataSeen = false;
+    let deviceHeading = null, deviceHeadingAt = 0, gpsHeading = null, gpsHeadingAt = 0, currentUserHeading = 0;
+    function attachOrientationListeners() {
+      if (orientationAttached) return;
+      orientationAttached = true;
+      window.addEventListener('deviceorientationabsolute', handleOrientation, true);
+      window.addEventListener('deviceorientation', handleOrientation, true);
+    }
+
+    async function requestCompassAccess(fromGesture = false) {
+      const compassBtn = document.getElementById('btn-enable-compass');
+      if (typeof DeviceOrientationEvent !== 'undefined' && typeof DeviceOrientationEvent.requestPermission === 'function') {
+        try {
+          const resp = await DeviceOrientationEvent.requestPermission();
+          if (resp === 'granted') {
+            attachOrientationListeners();
+            if (compassBtn) compassBtn.style.display = 'none';
+            return true;
+          }
+          if (compassBtn && fromGesture) {
+            compassBtn.style.display = 'inline-flex';
+            compassBtn.innerText = '⚠️ COMPASS BLOCKED — ALLOW MOTION IN SAFARI SETTINGS';
+          }
+          return false;
+        } catch (e) {
+          // On iOS Safari, calling requestPermission() on page load before user gesture throws NotAllowedError.
+          // Keep fallback banner visible and arm first-interaction auto-activation.
+          if (compassBtn && !orientationAttached) {
+            compassBtn.style.display = 'inline-flex';
+          }
+          return false;
+        }
+      } else {
+        attachOrientationListeners();
+        if (compassBtn) compassBtn.style.display = 'none';
+        return true;
+      }
+    }
+
+    async function setupOrientation() {
+      const compassBtn = document.getElementById('btn-enable-compass');
+      if (typeof DeviceOrientationEvent !== 'undefined' && typeof DeviceOrientationEvent.requestPermission === 'function') {
+        // Attempt automatic activation right away on page load
+        const grantedOnLoad = await requestCompassAccess(false);
+        if (grantedOnLoad) return;
+
+        if (compassBtn) {
+          compassBtn.style.display = 'inline-flex';
+          compassBtn.addEventListener('click', () => requestCompassAccess(true));
+        }
+        // Automatically activate on the user's very first interaction anywhere on the page
+        const onFirstInteraction = async () => {
+          const ok = await requestCompassAccess(true);
+          if (ok || orientationAttached) {
+            window.removeEventListener('click', onFirstInteraction, true);
+            window.removeEventListener('touchend', onFirstInteraction, true);
+            window.removeEventListener('pointerup', onFirstInteraction, true);
+          }
+        };
+        window.addEventListener('click', onFirstInteraction, true);
+        window.addEventListener('touchend', onFirstInteraction, true);
+        window.addEventListener('pointerup', onFirstInteraction, true);
+      } else {
+        // Non-iOS (Android Chrome/Firefox, etc.): attach live orientation listeners immediately on load
+        attachOrientationListeners();
+        if (compassBtn) compassBtn.style.display = 'none';
+      }
+    }
+
+    function getScreenOrientationOffset() {
+      if (window.screen && window.screen.orientation && typeof window.screen.orientation.angle === 'number') {
+        return window.screen.orientation.angle;
+      }
+      if (typeof window.orientation === 'number') {
+        return window.orientation;
+      }
+      return 0;
+    }
+
+    function handleOrientation(e) {
+      let heading = null;
+      if (Number.isFinite(e.webkitCompassHeading)) {
+        hasAbsoluteCompass = true;
+        heading = e.webkitCompassHeading;
+      } else if (Number.isFinite(e.alpha) && (e.type === 'deviceorientationabsolute' || e.absolute === true || !hasAbsoluteCompass)) {
+        if (e.type === 'deviceorientationabsolute' || e.absolute === true) hasAbsoluteCompass = true;
+        heading = 360 - e.alpha;
+      }
+      if (heading !== null) {
+        deviceHeading = heading;
+        deviceHeadingAt = Date.now();
+        compassLiveDataSeen = true;
+        document.getElementById('btn-enable-compass').style.display = 'none';
+      }
+    }
+
+    function runHeadingLoop() {
+      const now = Date.now();
+      const deviceFresh = deviceHeading !== null && now-deviceHeadingAt < 15000;
+      const gpsFresh = gpsHeading !== null && now-gpsHeadingAt < 15000;
+      const target = deviceFresh ? (deviceHeading + getScreenOrientationOffset() + 360) % 360 : gpsFresh ? gpsHeading : null;
+      const rotor = userMarker?.getElement()?.querySelector('.user-heading-rotor');
+      if (target !== null) {
+        currentUserHeading += (((target-currentUserHeading)%360+540)%360-180)*0.18;
+        if (rotor) { rotor.style.transform = `rotate(${currentUserHeading}deg)`; rotor.style.opacity = '1'; }
+        document.getElementById('compass-status').innerText = `${deviceFresh ? 'Phone compass' : 'GPS course'}: ${Math.round((target+360)%360)}°`;
+      } else {
+        if (rotor) rotor.style.opacity = '0.4';
+        document.getElementById('compass-status').innerText = 'Heading unavailable · enable compass or move for GPS course';
+      }
+      requestAnimationFrame(runHeadingLoop);
+    }
+
+    // Screen-awake is handled by the Service Launcher master toggle.
+
+    let flightAbortController = null;
+    let firstGpsCentered = false;
+
+    // Geolocation - centers on first lock, then tracks user marker without locking map viewport
+    function startGeolocation() {
+      if (!('geolocation' in navigator)) return;
+      navigator.geolocation.watchPosition(
+        (pos) => {
+          const lat = pos.coords.latitude;
+          const lon = pos.coords.longitude;
+          userPos.lat = lat;
+          userPos.lon = lon;
+
+          if (userMarker) userMarker.setLatLng([lat, lon]);
+          gpsHeading = Number.isFinite(pos.coords.heading) ? pos.coords.heading : null;
+          gpsHeadingAt = Date.now();
+          if (selectedFlight && selectedFlightCurrent) updateFlightDetails(selectedFlight);
+          if (!firstGpsCentered && map) {
+            firstGpsCentered = true;
+            map.flyTo([lat, lon], 9, { animate: true, duration: 1.5 });
+          }
+        },
+        (err) => console.warn(err),
+        { enableHighAccuracy: true, timeout: 12000, maximumAge: 0 }
+      );
+    }
+
+    function initMap() {
+      map = L.map('map', { zoomControl: false, attributionControl: false, worldCopyJump: true }).setView([userPos.lat, userPos.lon], 9);
+      darkLayer = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}', { maxZoom: 16 }).addTo(map);
+      satLayer = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', { maxZoom: 18 });
+      colorLayer = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19 });
+
+      const userIcon = L.divIcon({
+        className: 'user-icon',
+        html: '<div class="user-heading-rotor"><svg width="36" height="36" viewBox="0 0 36 36" aria-hidden="true"><circle cx="18" cy="18" r="14" fill="rgba(14,165,233,0.16)" stroke="#38bdf8"/><polygon points="18,3 27,26 18,21 9,26" fill="#0ea5e9" stroke="#fff" stroke-width="1.8" stroke-linejoin="round"/><circle cx="18" cy="18" r="3.5" fill="#fff"/></svg></div>',
+        iconSize: [36, 36], iconAnchor: [18, 18]
+      });
+      userMarker = L.marker([userPos.lat, userPos.lon], { icon: userIcon, interactive:false, zIndexOffset:1000 }).addTo(map);
+
+      let mapMoveTimer = null;
+      map.on('moveend zoomend', () => {
+        clearTimeout(mapMoveTimer);
+        mapMoveTimer = setTimeout(() => loadFlights(false), 350);
+      });
+    }
+
+    function toggleLayer() {
+      layerIndex = (layerIndex + 1) % 3;
+      if (map.hasLayer(darkLayer)) map.removeLayer(darkLayer);
+      if (map.hasLayer(satLayer)) map.removeLayer(satLayer);
+      if (map.hasLayer(colorLayer)) map.removeLayer(colorLayer);
+
+      if (layerIndex === 0) { map.addLayer(darkLayer); darkLayer.bringToBack(); }
+      else if (layerIndex === 1) { map.addLayer(satLayer); satLayer.bringToBack(); }
+      else { map.addLayer(colorLayer); colorLayer.bringToBack(); }
+    }
+    document.getElementById('btn-toggle-layer').addEventListener('click', toggleLayer);
+    document.getElementById('btn-recenter').addEventListener('click', () => {
+      map.flyTo([userPos.lat, userPos.lon], 9, { animate: true });
+    });
+
+    function getAltitudeColor(altFt, onGround) {
+      if (onGround) return '#94a3b8';
+      if (altFt >= 30000) return '#fbbf24';
+      if (altFt >= 15000) return '#38bdf8';
+      return '#4ade80';
+    }
+
+    async function loadFlights(force = false) {
+      if (!map) return;
+      const requestId = ++flightRequestId;
+      try {
+        if (flightAbortController) flightAbortController.abort();
+        flightAbortController = new AbortController();
+        const signal = flightAbortController.signal;
+
+        const bounds = map.getBounds();
+        const zoom = map.getZoom();
+        const bbox = [
+          bounds.getSouth().toFixed(4),
+          bounds.getWest().toFixed(4),
+          bounds.getNorth().toFixed(4),
+          bounds.getEast().toFixed(4)
+        ].join(',');
+
+        const url = `/api/flights?bbox=${encodeURIComponent(bbox)}&zoom=${zoom}&lat=${userPos.lat}&lon=${userPos.lon}${force ? '&force=1' : ''}${selectedFlight ? '&selected=' + encodeURIComponent(selectedFlight.icao24) : ''}`;
+        const res = await fetch(url, { signal });
+        if (!res.ok) throw new Error('Flight feed unavailable');
+        const data = await res.json();
+        if (signal.aborted || requestId !== flightRequestId) return;
+        flights = data.flights || [];
+        flightSourceStatus = data.source_status || 'live';
+        refreshSelectedFlight();
+
+        const statEl = document.getElementById('stat-count');
+        const src = data.source_status || 'live';
+        if (src.startsWith('rate_limited')) {
+          statEl.innerText = `⚠️ ${flights.length} (OpenSky 429)`;
+        } else if (src.startsWith('unavailable')) {
+          statEl.innerText = `⚠️ ${flights.length} (Feed Busy)`;
+        } else if ((data.total_in_view || 0) > flights.length) {
+          statEl.innerText = `✈️ ${flights.length}/${data.total_in_view} In View`;
+        } else {
+          statEl.innerText = `✈️ ${flights.length} In View`;
+        }
+
+        updateCatchAllSummary();
+        renderFlights();
+      } catch (e) {
+        if (e.name !== 'AbortError' && requestId === flightRequestId) { markSelectedUnavailable('Flight feed unavailable; waiting for the next refresh.'); console.error(e); }
+      }
+    }
+
+    // Generic Catch-All Summary when no plane selected
+    function updateCatchAllSummary() {
+      document.getElementById('sum-total').innerText = flights.length;
+      if (flights.length > 0) {
+        const sortedByDist = [...flights].sort((a, b) => (a.dist_nm ?? 99999) - (b.dist_nm ?? 99999));
+        document.getElementById('sum-closest').innerText = `${sortedByDist[0].callsign} (${sortedByDist[0].dist_nm} NM)`;
+        let maxAlt = Math.max(...flights.map(f => f.altitude_ft));
+        let maxSpd = Math.max(...flights.map(f => f.speed_kts));
+        document.getElementById('sum-maxalt').innerText = `${maxAlt.toLocaleString()} FT`;
+        document.getElementById('sum-maxspd').innerText = `${maxSpd} KTS`;
+      } else {
+        document.getElementById('sum-closest').innerText = '-- NM';
+        document.getElementById('sum-maxalt').innerText = '-- FT';
+        document.getElementById('sum-maxspd').innerText = '-- KTS';
+      }
+    }
+
+    function renderFlights() {
+      if (!map) return;
+      if (planeMarkersGroup) map.removeLayer(planeMarkersGroup);
+      planeMarkersGroup = L.layerGroup().addTo(map);
+
+      const query = document.getElementById('search-input').value.trim().toUpperCase();
+
+      flights.forEach(f => {
+        if (query && !f.callsign.toUpperCase().includes(query) && !f.country.toUpperCase().includes(query)) return;
+
+        const color = getAltitudeColor(f.altitude_ft, f.on_ground);
+        const planeSvg = `
+          <div class="plane-icon-wrapper">
+            <svg class="plane-svg" style="transform: rotate(${f.track}deg);" viewBox="0 0 24 24" fill="${color}">
+              <path d="M21 16v-2l-8-5V3.5c0-.83-.67-1.5-1.5-1.5S10 2.67 10 3.5V9l-8 5v2l8-2.5V19l-2 1.5V22l3.5-1 3.5 1v-1.5L13 19v-5.5l8 2.5z"/>
+            </svg>
+          </div>
+        `;
+
+        const icon = L.divIcon({ className: 'plane-leaflet-icon', html: planeSvg, iconSize: [32, 32], iconAnchor: [16, 16] });
+        const marker = L.marker([f.lat, f.lon], { icon }).addTo(planeMarkersGroup);
+        marker.on('click', () => openFlightDrawer(f));
+      });
+    }
+
+    function distanceNm(lat, lon) {
+      const rad = Math.PI / 180, a = Math.sin((lat-userPos.lat)*rad/2)**2 + Math.cos(userPos.lat*rad)*Math.cos(lat*rad)*Math.sin((lon-userPos.lon)*rad/2)**2;
+      return (3440.065 * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(Math.max(0,1-a)))).toFixed(1);
+    }
+
+    function markSelectedUnavailable(message) {
+      if (!selectedFlight) return;
+      selectedFlightCurrent = false;
+      if (trailLine) { map.removeLayer(trailLine); trailLine = null; }
+      document.getElementById('drawer-status').innerText = message;
+      ['alt','spd','vr','track','dist','squawk'].forEach(id => document.getElementById('drawer-'+id).innerText = '—');
+    }
+
+    function refreshSelectedFlight() {
+      if (!selectedFlight) return;
+      const latest = flights.find(f => f.icao24 === selectedFlight.icao24);
+      if (latest) updateFlightDetails(latest);
+      else markSelectedUnavailable('Selected aircraft is absent from the latest viewport feed. Waiting for another position.');
+    }
+
+    function openFlightDrawer(f) {
+      document.getElementById('summary-bar').style.display = 'none';
+      document.getElementById('flight-drawer').style.display = 'flex';
+      updateFlightDetails(f);
+    }
+
+    function updateFlightDetails(f) {
+      selectedFlight = f;
+      selectedFlightCurrent = true;
+      document.getElementById('drawer-status').innerText = flightSourceStatus === 'live' ? 'Latest received flight data · refreshes every 12 seconds' : `Feed status: ${flightSourceStatus} · values may be delayed`;
+      document.getElementById('drawer-callsign').innerText = f.callsign;
+      document.getElementById('drawer-country').innerText = `${f.country} • ICAO ${f.icao24.toUpperCase()}`;
+      document.getElementById('drawer-alt').innerText = f.on_ground ? 'ON GROUND' : `${f.altitude_ft.toLocaleString()} FT`;
+      document.getElementById('drawer-spd').innerText = `${f.speed_kts} KTS (${f.speed_mph} MPH)`;
+
+      const vrText = `${f.vertical_fpm > 0 ? '↑ +' : f.vertical_fpm < 0 ? '↓ ' : ''}${f.vertical_fpm} feet per minute`;
+      document.getElementById('drawer-vr').innerText = vrText;
+
+      document.getElementById('drawer-track').innerText = `${Math.round(f.track)}°`;
+      document.getElementById('drawer-dist').innerText = `${distanceNm(f.lat, f.lon)} NM`;
+      document.getElementById('drawer-squawk').innerText = f.squawk || 'NONE';
+
+      const endpoints = [[userPos.lat, userPos.lon], [f.lat, f.lon]];
+      if (trailLine) trailLine.setLatLngs(endpoints);
+      else trailLine = L.polyline(endpoints, {
+        color: '#38bdf8', weight: 2, dashArray: '4, 4', opacity: 0.6
+      }).addTo(map);
+    }
+
+    document.getElementById('btn-close-drawer').addEventListener('click', () => {
+      selectedFlight = null;
+      selectedFlightCurrent = false;
+      document.getElementById('flight-drawer').style.display = 'none';
+      document.getElementById('summary-bar').style.display = 'flex';
+      if (trailLine) { map.removeLayer(trailLine); trailLine = null; }
+    });
+
+    document.getElementById('search-input').addEventListener('input', renderFlights);
+
+    window.addEventListener('DOMContentLoaded', () => {
+      initMap();
+      startGeolocation();
+      setupOrientation();
+      runHeadingLoop();
+      loadFlights(false);
+      setInterval(() => loadFlights(false), 12000);
+    });
+  </script>
+</body>
+</html>

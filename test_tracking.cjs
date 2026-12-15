@@ -1,0 +1,46 @@
+const fs=require('node:fs'),vm=require('node:vm'),assert=require('node:assert/strict');
+const elements=new Map(),listeners={};
+const document={getElementById(id){if(!elements.has(id))elements.set(id,{innerText:'',value:'',style:{},handlers:{},classList:{add(){},remove(){}},addEventListener(e,cb){this.handlers[e]=cb;}});return elements.get(id);},addEventListener(){}};
+function group(){return {addTo(){return this;}};}
+const rotor={style:{}},fakeUserMarker={getElement:()=>({querySelector:()=>rotor}),setLatLng(p){this.pos=p;}};
+const fakeMap={removeLayer(){},getZoom:()=>9,getBounds:()=>({getSouth:()=>40,getWest:()=>-87,getNorth:()=>45,getEast:()=>-83}),flyTo(){}};
+let gpsCallback,response={},requests=[];
+const ctx=vm.createContext({document,window:{screen:{orientation:{angle:0}},addEventListener(e,cb){listeners[e]=cb;},removeEventListener(){}},
+ navigator:{geolocation:{watchPosition(cb){gpsCallback=cb;}}},console,AbortController,Date,setTimeout,clearTimeout,requestAnimationFrame(){},
+ fakeMap,fakeUserMarker,L:{layerGroup:group,divIcon:o=>o,marker:()=>({addTo(){return this;},on(){}}),polyline(p){return {points:p,addTo(){return this;},setLatLngs(p){this.points=p;}};}},
+ fetch:async(url)=>{requests.push(url);return {ok:true,json:async()=>response};}});
+const path=fs.existsSync(__dirname+'/static/index.html')?'/static/index.html':'/index.html';
+const html=fs.readFileSync(__dirname+path,'utf8');
+assert(!html.includes('>OPEN RADAR<'));assert(!html.includes('btn-force-reload'));assert(!html.includes('btn-manual-poll'));
+vm.runInContext(html.match(/<script>\s*([\s\S]*?)<\/script>/)[1],ctx);
+vm.runInContext('map=fakeMap;userMarker=fakeUserMarker;',ctx);
+const flight={icao24:'abc123',callsign:'SKW6271',country:'United States',lat:42,lon:-85,altitude_ft:9000,speed_kts:200,speed_mph:230,vertical_fpm:500,track:20,dist_nm:50,squawk:'1200'};
+ctx.f1=flight;
+(async()=>{
+ vm.runInContext('openFlightDrawer(f1)',ctx);const original=vm.runInContext('trailLine',ctx);
+ response={flights:[{...flight,lat:43,lon:-84,altitude_ft:12000,speed_kts:250,vertical_fpm:-900,track:80}],source_status:'live'};
+ await vm.runInContext('loadFlights()',ctx);
+ assert.equal(vm.runInContext('selectedFlight.altitude_ft',ctx),12000);
+ assert.equal(vm.runInContext('trailLine',ctx),original);assert.equal(original.points[1][0],43);
+ for(const [id,text] of [['drawer-alt','12,000 FT'],['drawer-spd','250 KTS'],['drawer-vr','-900 feet per minute'],['drawer-track','80°']])assert(document.getElementById(id).innerText.includes(text),id);
+ assert(requests[0].includes('selected=abc123'));
+ vm.runInContext('startGeolocation()',ctx);const oldDistance=document.getElementById('drawer-dist').innerText;
+ gpsCallback({coords:{latitude:43,longitude:-84.5,heading:270}});
+ assert.equal(original.points[0][1],-84.5);assert.notEqual(document.getElementById('drawer-dist').innerText,oldDistance);
+ ctx.window.screen.orientation.angle=90;
+ vm.runInContext("handleOrientation({type:'deviceorientationabsolute',alpha:0});runHeadingLoop();",ctx);
+ assert(document.getElementById('compass-status').innerText.includes('90°'));assert(rotor.style.transform.includes('rotate('));
+ vm.runInContext("handleOrientation({type:'deviceorientation',alpha:180});runHeadingLoop();",ctx);
+ assert(document.getElementById('compass-status').innerText.includes('90°'),'relative event must not overwrite absolute heading');
+ vm.runInContext('handleOrientation({webkitCompassHeading:45});runHeadingLoop();',ctx);
+ assert(document.getElementById('compass-status').innerText.includes('135°'));
+ vm.runInContext('deviceHeadingAt=0;runHeadingLoop();',ctx);
+ assert(document.getElementById('compass-status').innerText.includes('GPS course: 270°'));
+ response={flights:[],source_status:'live'};await vm.runInContext('loadFlights()',ctx);
+ assert.equal(vm.runInContext('trailLine',ctx),null);assert.equal(document.getElementById('drawer-alt').innerText,'—');
+ assert(document.getElementById('drawer-status').innerText.includes('absent'));
+ document.getElementById('btn-close-drawer').handlers.click();assert.equal(vm.runInContext('selectedFlight',ctx),null);
+ response={flights:[flight],source_status:'live'};await vm.runInContext('loadFlights()',ctx);
+ assert.equal(vm.runInContext('trailLine',ctx),null,'closed selection must not reopen');
+ console.log('PASS: moving aircraft updates connector and all stats; GPS origin/distance; compass screen offsets and priority; missing/closed selection; header and feet per minute');
+})().catch(e=>{console.error(e);process.exitCode=1;});

@@ -1,0 +1,14 @@
+# SkyTrack Flight Radar
+
+Zero-ad, subscription-free live flight radar. Polls OpenSky Network ADS-B
+telemetry around the client GPS position and renders aircraft on a Leaflet
+map with heading sprites, velocity vectors, and tap-to-track details
+(altitude, speed, climb/descent, track, distance, squawk).
+
+- Server: `server.py` (Python stdlib only), binds 127.0.0.1:8100
+- Served on Andrew's tailnet via Tailscale HTTPS :8448
+- Frontend: `static/index.html` (single file), auto-refreshes flights
+  every 12 seconds; no manual Scan/Reload buttons (removed Dec 14, 2026)
+- Tests: `python3 -m unittest test_server` and `node test_tracking.cjs`
+
+Version: see `VERSION`.
