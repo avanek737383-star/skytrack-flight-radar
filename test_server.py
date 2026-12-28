@@ -11,7 +11,7 @@ class TrackingAPI(unittest.TestCase):
         http=ThreadingHTTPServer(('127.0.0.1',0),sky.FlightRequestHandler)
         thread=threading.Thread(target=http.serve_forever,daemon=True);thread.start()
         try:
-            with patch.object(sky,'fetch_opensky_flights',return_value=(flights,'live',100)):
+            with patch.object(sky,'fetch_adsblol_flights',return_value=(flights,'live',100)):
                 u=f'http://127.0.0.1:{http.server_port}/api/flights?bbox=40,-87,45,-83&zoom=9&lat=43&lon=-85&selected=0001f3'
                 result=json.load(urllib.request.urlopen(u))
             self.assertEqual(result['count'],300)

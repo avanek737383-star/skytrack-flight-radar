@@ -47,7 +47,7 @@
       backdrop-filter: blur(14px);
       -webkit-backdrop-filter: blur(14px);
       border-bottom: 1px solid var(--border);
-      padding: calc(var(--safe-top) + 8px) 14px 10px;
+      padding: calc(var(--safe-top) + 28px) 68px 10px 14px;
       display: flex;
       flex-direction: column;
       gap: 8px;
@@ -184,15 +184,8 @@
 
   <!-- TOP BAR -->
   <header id="top-bar">
-    <div class="top-row">
-      <div class="brand-title">
-        <span>✈️</span>
-        <span class="brand-words"><span>Sky</span><span>Track</span></span>
-      </div>
-    </div>
-
     <div id="compass-status" role="status">Heading unavailable</div>
-    <button id="btn-enable-compass" class="hud-btn" style="display:none" type="button">Enable phone compass</button>
+    <button id="btn-enable-compass" class="hud-btn" style="display:none" type="button">🧭 Tap to enable compass</button>
     <!-- SEARCH & METRIC BAR -->
     <div class="search-row">
       <input id="search-input" class="search-input" type="text" placeholder="Search airline or flight (e.g. DL, UA, AA, FDX)..." />
@@ -276,7 +269,7 @@
     let selectedFlightCurrent = false;
     let flightRequestId = 0;
     let flightSourceStatus = "live";
-    let map, userMarker, planeMarkersGroup, trailLine;
+    let map, userMarker, planeMarkersGroup, trailLine, trailOrigin, trailIcao = null, trailAt = 0;
 
     let darkLayer, satLayer, colorLayer;
     let layerIndex = 0;
@@ -302,7 +295,7 @@
           }
           if (compassBtn && fromGesture) {
             compassBtn.style.display = 'inline-flex';
-            compassBtn.innerText = '⚠️ COMPASS BLOCKED — ALLOW MOTION IN SAFARI SETTINGS';
+            compassBtn.innerText = '⚠️ Compass denied — allow Motion & Orientation in Safari settings, then tap';
           }
           return false;
         } catch (e) {
@@ -323,9 +316,7 @@
     async function setupOrientation() {
       const compassBtn = document.getElementById('btn-enable-compass');
       if (typeof DeviceOrientationEvent !== 'undefined' && typeof DeviceOrientationEvent.requestPermission === 'function') {
-        // Attempt automatic activation right away on page load
-        const grantedOnLoad = await requestCompassAccess(false);
-        if (grantedOnLoad) return;
+        // iOS requires a user gesture: never request on load (silent denial = blocked banner, no prompt).
 
         if (compassBtn) {
           compassBtn.style.display = 'inline-flex';
@@ -560,7 +551,7 @@
     function markSelectedUnavailable(message) {
       if (!selectedFlight) return;
       selectedFlightCurrent = false;
-      if (trailLine) { map.removeLayer(trailLine); trailLine = null; }
+      if (trailLine) { map.removeLayer(trailLine); trailLine = null; } if (trailOrigin) { map.removeLayer(trailOrigin); trailOrigin = null; } trailIcao = null;
       document.getElementById('drawer-status').innerText = message;
       ['alt','spd','vr','track','dist','squawk'].forEach(id => document.getElementById('drawer-'+id).innerText = '—');
     }
@@ -581,7 +572,7 @@
     function updateFlightDetails(f) {
       selectedFlight = f;
       selectedFlightCurrent = true;
-      document.getElementById('drawer-status').innerText = flightSourceStatus === 'live' ? 'Latest received flight data · refreshes every 12 seconds' : `Feed status: ${flightSourceStatus} · values may be delayed`;
+      document.getElementById('drawer-status').innerText = flightSourceStatus === 'live' ? 'Latest received flight data · refreshes every 6 seconds' : `Feed status: ${flightSourceStatus} · values may be delayed`;
       document.getElementById('drawer-callsign').innerText = f.callsign;
       document.getElementById('drawer-country').innerText = `${f.country} • ICAO ${f.icao24.toUpperCase()}`;
       document.getElementById('drawer-alt').innerText = f.on_ground ? 'ON GROUND' : `${f.altitude_ft.toLocaleString()} FT`;
@@ -594,11 +585,28 @@
       document.getElementById('drawer-dist').innerText = `${distanceNm(f.lat, f.lon)} NM`;
       document.getElementById('drawer-squawk').innerText = f.squawk || 'NONE';
 
-      const endpoints = [[userPos.lat, userPos.lon], [f.lat, f.lon]];
-      if (trailLine) trailLine.setLatLngs(endpoints);
-      else trailLine = L.polyline(endpoints, {
-        color: '#38bdf8', weight: 2, dashArray: '4, 4', opacity: 0.6
-      }).addTo(map);
+      drawTrail(f);
+    }
+
+
+    async function drawTrail(f) {
+      if (trailIcao === f.icao24 && Date.now() - trailAt < 60000 && trailLine) {
+        const pts = trailLine.getLatLngs(); pts.push([f.lat, f.lon]); trailLine.setLatLngs(pts); return;
+      }
+      trailIcao = f.icao24; trailAt = Date.now();
+      try {
+        const res = await fetch('/api/track?icao24=' + encodeURIComponent(f.icao24));
+        const data = await res.json();
+        if (trailIcao !== f.icao24 || !selectedFlight) return;
+        const pts = (data.path || []).concat([[f.lat, f.lon]]);
+        if (trailLine) map.removeLayer(trailLine);
+        if (trailOrigin) map.removeLayer(trailOrigin);
+        if (pts.length > 1) {
+          trailLine = L.polyline(pts, { color: '#fbbf24', weight: 3, opacity: 0.85 }).addTo(map);
+          trailOrigin = L.circleMarker(pts[0], { radius: 6, color: '#fbbf24', fillColor: '#fbbf24', fillOpacity: 0.9 }).addTo(map)
+            .bindTooltip('Trail start (takeoff area)', { permanent: false });
+        }
+      } catch (e) { console.warn('trail', e); }
     }
 
     document.getElementById('btn-close-drawer').addEventListener('click', () => {
@@ -606,7 +614,7 @@
       selectedFlightCurrent = false;
       document.getElementById('flight-drawer').style.display = 'none';
       document.getElementById('summary-bar').style.display = 'flex';
-      if (trailLine) { map.removeLayer(trailLine); trailLine = null; }
+      if (trailLine) { map.removeLayer(trailLine); trailLine = null; } if (trailOrigin) { map.removeLayer(trailOrigin); trailOrigin = null; } trailIcao = null;
     });
 
     document.getElementById('search-input').addEventListener('input', renderFlights);
@@ -617,7 +625,7 @@
       setupOrientation();
       runHeadingLoop();
       loadFlights(false);
-      setInterval(() => loadFlights(false), 12000);
+      setInterval(() => loadFlights(false), 6000);
     });
   </script>
 </body>

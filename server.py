@@ -31,6 +31,7 @@ _rate_limit_state = {
     "backoff_until": 0.0,
     "remaining": None,
 }
+_track_cache = {}  # icao24 -> {"timestamp": float, "path": list}
 
 
 def haversine_distance_nm(lat1, lon1, lat2, lon2):
@@ -87,6 +88,49 @@ def spatial_sample_flights(flights, lamin, lomin, lamax, lomax, max_count):
         idx += 1
     return sampled
 
+
+
+def fetch_adsblol_flights(lamin, lomin, lamax, lomax):
+    """Primary feed: adsb.lol community ADS-B, sub-second positions, ground included."""
+    c_lat, c_lon = (lamin+lamax)/2.0, (lomin+lomax)/2.0
+    radius = min(250.0, max(10.0, haversine_distance_nm(c_lat, c_lon, lamin, lomin) + 5.0))
+    key = f"lol_{round(c_lat,2)}_{round(c_lon,2)}_{int(radius)}"
+    now = time.time()
+    with _cache_lock:
+        e = _bbox_cache.get(key)
+        if e and now - e["timestamp"] < 4.0:
+            return [f for f in e["flights"] if lamin <= f["lat"] <= lamax and lomin <= f["lon"] <= lomax], "live", None
+    url = f"https://api.adsb.lol/v2/lat/{c_lat:.4f}/lon/{c_lon:.4f}/dist/{radius:.0f}"
+    req = urllib.request.Request(url, headers={"User-Agent": "SkyTrackOpenRadar/1.1"})
+    with urllib.request.urlopen(req, timeout=7) as resp:
+        data = json.loads(resp.read().decode("utf-8"))
+    flights = []
+    for a in data.get("ac", []) or []:
+        if a.get("lat") is None or a.get("lon") is None:
+            continue
+        hexid = str(a.get("hex", "")).lstrip("~").lower()
+        if not hexid:
+            continue
+        on_ground = a.get("alt_baro") == "ground"
+        alt_ft = 0 if on_ground else int(a.get("alt_baro") or a.get("alt_geom") or 0)
+        spd_kts = round(a.get("gs") or 0)
+        flights.append({
+            "icao24": hexid,
+            "callsign": (a.get("flight") or a.get("r") or f"ICAO-{hexid.upper()}").strip(),
+            "country": "United States",
+            "lon": a["lon"], "lat": a["lat"],
+            "altitude_ft": alt_ft,
+            "speed_kts": spd_kts,
+            "speed_mph": round(spd_kts * 1.15078),
+            "track": round(a.get("track") or a.get("true_heading") or 0, 1),
+            "vertical_fpm": int(a.get("baro_rate") or a.get("geom_rate") or 0),
+            "on_ground": on_ground,
+            "squawk": a.get("squawk"),
+            "seen_pos_s": a.get("seen_pos"),
+        })
+    with _cache_lock:
+        _bbox_cache[key] = {"timestamp": time.time(), "flights": flights}
+    return [f for f in flights if lamin <= f["lat"] <= lamax and lomin <= f["lon"] <= lomax], "live", None
 
 def fetch_opensky_flights(lamin, lomin, lamax, lomax, force=False):
     now = time.time()
@@ -254,7 +298,11 @@ class FlightRequestHandler(BaseHTTPRequestHandler):
                 lomax = min(180.0, lon + deg_lon)
                 c_lat, c_lon = lat, lon
 
-            raw_flights, source_status, rem_credits = fetch_opensky_flights(lamin, lomin, lamax, lomax, force=force)
+            try:
+                raw_flights, source_status, rem_credits = fetch_adsblol_flights(lamin, lomin, lamax, lomax)
+            except Exception as e:
+                print(f"[!] adsb.lol fetch error, OpenSky fallback: {e}")
+                raw_flights, source_status, rem_credits = fetch_opensky_flights(lamin, lomin, lamax, lomax, force=force)
             enriched = []
             for f in raw_flights:
                 item = dict(f)
@@ -288,12 +336,38 @@ class FlightRequestHandler(BaseHTTPRequestHandler):
                         "bbox_clamped": bbox_clamped,
                         "total_in_view": total_in_view,
                         "count": len(capped),
-                        "source_status": source_status,
+                        "source_status": source_status, "fetched_at": time.time(),
                         "rate_limit_remaining": rem_credits,
                         "flights": capped,
                     }
                 ).encode("utf-8")
             )
+            return
+
+
+        if path == "/api/track":
+            qs = urllib.parse.parse_qs(parsed.query)
+            icao = qs.get("icao24", [""])[0].lower().strip()
+            path_pts, status = [], "unavailable"
+            if icao:
+                with _cache_lock:
+                    e = _track_cache.get(icao)
+                if e and time.time() - e["timestamp"] < 60.0:
+                    path_pts, status = e["path"], "cached"
+                else:
+                    try:
+                        url = f"https://opensky-network.org/api/tracks/all?icao24={icao}&time=0"
+                        req = urllib.request.Request(url, headers={"User-Agent": "SkyTrackOpenRadar/1.1"})
+                        with urllib.request.urlopen(req, timeout=10) as resp:
+                            data = json.loads(resp.read().decode("utf-8"))
+                        path_pts = [[pt[1], pt[2]] for pt in (data.get("path") or []) if pt[1] is not None and pt[2] is not None]
+                        status = "live"
+                        with _cache_lock:
+                            _track_cache[icao] = {"timestamp": time.time(), "path": path_pts}
+                    except Exception as e:
+                        print(f"[!] OpenSky track error: {e}")
+            self.send_response(200); self.send_header("Content-Type", "application/json"); self.end_headers()
+            self.wfile.write(json.dumps({"icao24": icao, "status": status, "count": len(path_pts), "path": path_pts}).encode())
             return
 
         if path == "/api/health":
