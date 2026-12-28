@@ -151,6 +151,8 @@
 
     .user-heading-rotor { width:36px; height:36px; transform-origin:50% 50%; }
     #drawer-vr { font-size:0.78rem; overflow-wrap:anywhere; }
+    .speed-mph-sub { font-size:0.68rem; font-weight:700; color:var(--text-muted); line-height:1.15; }
+    #drawer-route { font-size:0.85rem; font-weight:700; color:var(--text); }
     #compass-status { font-size:0.7rem; color:var(--text-muted); }
     @keyframes slideUp { from { transform: translateY(100%); } to { transform: translateY(0); } }
     .leaflet-bottom.leaflet-left { bottom: calc(var(--safe-bottom) + 115px) !important; left: 14px !important; }
@@ -238,6 +240,7 @@
       <button id="btn-close-drawer" style="background:none;border:none;color:#aaa;font-size:1.4rem;cursor:pointer;">✕</button>
     </div>
 
+    <div id="drawer-route" role="status">Route loading…</div>
     <div id="drawer-status" role="status" style="font-size:0.75rem;color:var(--text-muted)"></div>
     <div class="drawer-grid">
       <div class="drawer-metric">
@@ -576,7 +579,7 @@
       document.getElementById('drawer-callsign').innerText = f.callsign;
       document.getElementById('drawer-country').innerText = `${f.country} • ICAO ${f.icao24.toUpperCase()}`;
       document.getElementById('drawer-alt').innerText = f.on_ground ? 'ON GROUND' : `${f.altitude_ft.toLocaleString()} FT`;
-      document.getElementById('drawer-spd').innerText = `${f.speed_kts} KTS (${f.speed_mph} MPH)`;
+      document.getElementById('drawer-spd').innerHTML = `${f.speed_kts} KTS<div class="speed-mph-sub">(${f.speed_mph} MPH)</div>`; loadRoute(f);
 
       const vrText = `${f.vertical_fpm > 0 ? '↑ +' : f.vertical_fpm < 0 ? '↓ ' : ''}${f.vertical_fpm} feet per minute`;
       document.getElementById('drawer-vr').innerText = vrText;
@@ -588,6 +591,27 @@
       drawTrail(f);
     }
 
+
+
+    let routeCallsign = null;
+    async function loadRoute(f) {
+      if (routeCallsign === f.callsign) return;
+      routeCallsign = f.callsign;
+      const el = document.getElementById('drawer-route');
+      el.innerText = 'Route loading…';
+      try {
+        const res = await fetch('/api/route?callsign=' + encodeURIComponent(f.callsign));
+        const data = await res.json();
+        if (routeCallsign !== f.callsign || !selectedFlight) return;
+        const r = data.route;
+        if (r && r.origin && r.destination) {
+          const fmt = a => `${a.iata || a.icao || '?'} ${a.city || a.name || ''}`.trim();
+          el.innerText = `${fmt(r.origin)} → ${fmt(r.destination)}`;
+        } else {
+          el.innerText = 'From / to unknown — private or unfiled flight (trail shows where it has been)';
+        }
+      } catch (e) { el.innerText = 'Route lookup unavailable'; }
+    }
 
     async function drawTrail(f) {
       if (trailIcao === f.icao24 && Date.now() - trailAt < 60000 && trailLine) {
@@ -612,6 +636,7 @@
     document.getElementById('btn-close-drawer').addEventListener('click', () => {
       selectedFlight = null;
       selectedFlightCurrent = false;
+      routeCallsign = null;
       document.getElementById('flight-drawer').style.display = 'none';
       document.getElementById('summary-bar').style.display = 'flex';
       if (trailLine) { map.removeLayer(trailLine); trailLine = null; } if (trailOrigin) { map.removeLayer(trailOrigin); trailOrigin = null; } trailIcao = null;

@@ -32,6 +32,7 @@ _rate_limit_state = {
     "remaining": None,
 }
 _track_cache = {}  # icao24 -> {"timestamp": float, "path": list}
+_route_cache = {}  # callsign -> {"timestamp": float, "route": dict|None}
 
 
 def haversine_distance_nm(lat1, lon1, lat2, lon2):
@@ -344,6 +345,37 @@ class FlightRequestHandler(BaseHTTPRequestHandler):
             )
             return
 
+
+
+        if path == "/api/route":
+            qs = urllib.parse.parse_qs(parsed.query)
+            callsign = qs.get("callsign", [""])[0].upper().strip()
+            route, status = None, "unknown"
+            if callsign:
+                with _cache_lock:
+                    e = _route_cache.get(callsign)
+                if e and time.time() - e["timestamp"] < 3600.0:
+                    route, status = e["route"], "cached" if e["route"] else "unknown"
+                else:
+                    try:
+                        url = f"https://api.adsbdb.com/v0/callsign/{urllib.parse.quote(callsign)}"
+                        req = urllib.request.Request(url, headers={"User-Agent": "SkyTrackOpenRadar/1.1"})
+                        with urllib.request.urlopen(req, timeout=8) as resp:
+                            data = json.loads(resp.read().decode("utf-8"))
+                        fr = (data.get("response") or {}).get("flightroute") if isinstance(data.get("response"), dict) else None
+                        if fr:
+                            def ap(a):
+                                return {"iata": a.get("iata_code"), "icao": a.get("icao_code"), "city": a.get("municipality"), "name": a.get("name")} if a else None
+                            route = {"origin": ap(fr.get("origin")), "destination": ap(fr.get("destination")),
+                                     "airline": (fr.get("airline") or {}).get("name")}
+                            status = "live"
+                        with _cache_lock:
+                            _route_cache[callsign] = {"timestamp": time.time(), "route": route}
+                    except Exception as e:
+                        print(f"[!] adsbdb route error: {e}")
+            self.send_response(200); self.send_header("Content-Type", "application/json"); self.end_headers()
+            self.wfile.write(json.dumps({"callsign": callsign, "status": status, "route": route}).encode())
+            return
 
         if path == "/api/track":
             qs = urllib.parse.parse_qs(parsed.query)
