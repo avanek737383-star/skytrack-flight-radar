@@ -10,6 +10,7 @@ import json
 import time
 import math
 import threading
+from concurrent.futures import ThreadPoolExecutor, as_completed, TimeoutError as FuturesTimeout
 import urllib.request
 import urllib.parse
 import urllib.error
@@ -21,9 +22,10 @@ STATIC_DIR = BASE_DIR / "static"
 PORT = 8100
 HOST = "127.0.0.1"
 
-# Max bounding box span queried against OpenSky per request (keeps responses fast & limits credit cost)
-MAX_OPENSKY_LAT_SPAN = 14.0
-MAX_OPENSKY_LON_SPAN = 22.0
+# adsb.lol caps a query at 250 nm radius, so wide viewports are covered by a
+# grid of overlapping tile queries (see tile_centers) instead of one circle.
+MAX_TILES = 40
+STALE_POSITION_S = 20.0   # drop aircraft whose last position fix is older
 
 _cache_lock = threading.Lock()
 _bbox_cache = {}          # bbox_key -> {"timestamp": float, "flights": list}
@@ -32,6 +34,11 @@ _rate_limit_state = {
     "remaining": None,
 }
 _track_cache = {}  # icao24 -> {"timestamp": float, "path": list}
+_tile_cache = {}   # tile_key -> {"timestamp": float, "flights": list}
+_tile_refreshing = set()
+_upstream_sem = threading.Semaphore(12)
+_tile_events = {}  # key -> Event set when cold fetch lands  # never self-DoS / rate-limit the feed
+
 _route_cache = {}  # callsign -> {"timestamp": float, "route": dict|None}
 
 
@@ -47,14 +54,20 @@ def haversine_distance_nm(lat1, lon1, lat2, lon2):
 
 
 def zoom_flight_limit(zoom):
+    # Low zoom must still show the hundreds/thousands of aircraft actually in
+    # view (Flightradar-style); the client switches to canvas dots >500.
     if zoom <= 4:
-        return 60
+        return 2500
+    if zoom <= 5:
+        return 2000
     if zoom <= 6:
-        return 110
+        return 1500
+    if zoom <= 7:
+        return 1000
     if zoom <= 8:
-        return 200
+        return 700
     if zoom <= 10:
-        return 300
+        return 500
     return 450
 
 
@@ -91,24 +104,14 @@ def spatial_sample_flights(flights, lamin, lomin, lamax, lomax, max_count):
 
 
 
-def fetch_adsblol_flights(lamin, lomin, lamax, lomax):
-    """Primary feed: adsb.lol community ADS-B, sub-second positions, ground included."""
-    c_lat, c_lon = (lamin+lamax)/2.0, (lomin+lomax)/2.0
-    radius = min(250.0, max(10.0, haversine_distance_nm(c_lat, c_lon, lamin, lomin) + 5.0))
-    key = f"lol_{round(c_lat,2)}_{round(c_lon,2)}_{int(radius)}"
-    now = time.time()
-    with _cache_lock:
-        e = _bbox_cache.get(key)
-        if e and now - e["timestamp"] < 0.9:
-            return [f for f in e["flights"] if lamin <= f["lat"] <= lamax and lomin <= f["lon"] <= lomax], "live", None
-    url = f"https://api.adsb.lol/v2/lat/{c_lat:.4f}/lon/{c_lon:.4f}/dist/{radius:.0f}"
-    req = urllib.request.Request(url, headers={"User-Agent": "SkyTrackOpenRadar/1.1"})
-    with urllib.request.urlopen(req, timeout=7) as resp:
-        data = json.loads(resp.read().decode("utf-8"))
+def _parse_adsblol(data):
     flights = []
     for a in data.get("ac", []) or []:
         if a.get("lat") is None or a.get("lon") is None:
             continue
+        seen = a.get("seen_pos")
+        if seen is not None and seen > STALE_POSITION_S:
+            continue  # stale fix (e.g. landed, transponder quiet) - evict
         hexid = str(a.get("hex", "")).lstrip("~").lower()
         if not hexid:
             continue
@@ -127,11 +130,205 @@ def fetch_adsblol_flights(lamin, lomin, lamax, lomax):
             "vertical_fpm": int(a.get("baro_rate") or a.get("geom_rate") or 0),
             "on_ground": on_ground,
             "squawk": a.get("squawk"),
-            "seen_pos_s": a.get("seen_pos"),
+            "seen_pos_s": seen,
         })
+    return flights
+
+
+def _fetch_json(url):
+    req = urllib.request.Request(url, headers={"User-Agent": "SkyTrackOpenRadar/1.2"})
+    if not _upstream_sem.acquire(timeout=2.5):
+        raise TimeoutError("upstream busy")
+    try:
+        with urllib.request.urlopen(req, timeout=3.5) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+    finally:
+        _upstream_sem.release()
+
+
+def _fetch_tile(c_lat, c_lon, radius):
+    if radius <= 60:
+        with ThreadPoolExecutor(max_workers=2) as ex:
+            f_main = ex.submit(_fetch_json, f"https://api.adsb.lol/v2/lat/{c_lat:.4f}/lon/{c_lon:.4f}/dist/{radius:.0f}")
+            f_extra = ex.submit(_fetch_json, f"https://opendata.adsb.fi/api/v2/lat/{c_lat:.4f}/lon/{c_lon:.4f}/dist/{radius:.0f}")
+            flights = _parse_adsblol(f_main.result())
+            try:
+                extra = _parse_adsblol(f_extra.result())
+            except Exception as e:
+                print(f"[!] adsb.fi union error: {e}")
+                extra = []
+        by_id = {f["icao24"]: f for f in flights}
+        for f in extra:
+            prev = by_id.get(f["icao24"])
+            if prev is None or (f.get("seen_pos_s") or 99) < (prev.get("seen_pos_s") or 99):
+                by_id[f["icao24"]] = f
+        return list(by_id.values())
+    flights = _parse_adsblol(_fetch_json(
+        f"https://api.adsb.lol/v2/lat/{c_lat:.4f}/lon/{c_lon:.4f}/dist/{radius:.0f}"))
+    if False:
+        # Second community feed union at close zoom: catches ground/terminal
+        # aircraft one network's receivers miss (freshest fix wins).
+        try:
+            extra = _parse_adsblol(_fetch_json(
+                f"https://opendata.adsb.fi/api/v2/lat/{c_lat:.4f}/lon/{c_lon:.4f}/dist/{radius:.0f}"))
+            by_id = {f["icao24"]: f for f in flights}
+            for f in extra:
+                prev = by_id.get(f["icao24"])
+                if prev is None or (f.get("seen_pos_s") or 99) < (prev.get("seen_pos_s") or 99):
+                    by_id[f["icao24"]] = f
+            flights = list(by_id.values())
+        except Exception as e:
+            print(f"[!] adsb.fi union error: {e}")
+    return flights
+
+
+def _tile_ttl(key, zoom):
+    if zoom > 8:
+        return 0.9
+    # Deterministic jitter so a whole tile grid never expires in one burst.
+    return (25.0 if zoom <= 5 else 15.0 if zoom == 6 else 4.0 if zoom <= 8 else 2.5) + (hash(key) % 40) / 10.0
+
+
+def _get_tile(c_lat, c_lon, radius, zoom):
+    """Tile flights with stale-while-revalidate: a cached tile is returned
+    instantly (even if past TTL, up to 60s) while one background thread
+    refreshes it, so /api/flights never waits on upstream latency."""
+    key = f"{round(c_lat,2)}_{round(c_lon,2)}_{int(radius)}"
+    now = time.time()
     with _cache_lock:
-        _bbox_cache[key] = {"timestamp": time.time(), "flights": flights}
-    return [f for f in flights if lamin <= f["lat"] <= lamax and lomin <= f["lon"] <= lomax], "live", None
+        e = _tile_cache.get(key)
+        if e and now - e["timestamp"] < _tile_ttl(key, zoom):
+            return e["flights"], e["timestamp"]
+        if e and now - e["timestamp"] < 60.0:
+            if key not in _tile_refreshing:
+                _tile_refreshing.add(key)
+                threading.Thread(target=_refresh_tile, args=(key, c_lat, c_lon, radius), daemon=True).start()
+            return e["flights"], e["timestamp"]
+    with _cache_lock:
+        if key in _tile_refreshing:
+            e = _tile_cache.get(key)
+            if e:
+                return e["flights"], e["timestamp"]
+            ev = _tile_events.get(key)
+        else:
+            ev = None
+            _tile_refreshing.add(key)
+            _tile_events[key] = threading.Event()
+    if ev is not None:
+        ev.wait(timeout=14.0)  # ride the in-flight cold fetch, don't duplicate or return empty
+        for _ in range(20):
+            with _cache_lock:
+                e = _tile_cache.get(key)
+            if e:
+                break
+            time.sleep(0.05)
+        if e:
+            return e["flights"], e["timestamp"]
+        return [], time.time()
+    try:
+        flights = _fetch_tile(c_lat, c_lon, radius)
+    except Exception:
+        with _cache_lock:
+            e = _tile_cache.get(key)
+        if e and now - e["timestamp"] < 120.0:
+            return e["flights"], e["timestamp"]
+        raise
+    finally:
+        with _cache_lock:
+            _tile_refreshing.discard(key)
+            ev = _tile_events.pop(key, None)
+        if ev:
+            ev.set()
+    ts = time.time()
+    with _cache_lock:
+        if len(_tile_cache) > 300:
+            oldest = min(_tile_cache, key=lambda k: _tile_cache[k]["timestamp"])
+            _tile_cache.pop(oldest, None)
+        _tile_cache[key] = {"timestamp": ts, "flights": flights}
+    return flights, ts
+
+
+def _refresh_tile(key, c_lat, c_lon, radius):
+    try:
+        flights = _fetch_tile(c_lat, c_lon, radius)
+        with _cache_lock:
+            _tile_cache[key] = {"timestamp": time.time(), "flights": flights}
+    except Exception as e:
+        print(f"[!] adsb.lol tile refresh error: {e}")
+    finally:
+        with _cache_lock:
+            _tile_refreshing.discard(key)
+
+
+def tile_centers(lamin, lomin, lamax, lomax):
+    """Centers+radii covering the bbox. Small viewports: one exact circle.
+    Wide viewports: anchored grid (cache-friendly across pans) of 250nm
+    tiles; spacing grows only if the tile cap would be exceeded."""
+    c_lat, c_lon = (lamin+lamax)/2.0, (lomin+lomax)/2.0
+    corner = haversine_distance_nm(c_lat, c_lon, lamin, lomin)
+    if corner <= 245.0:
+        # Snap center to a 0.05deg grid so panning reuses the SWR tile cache
+        # instead of cold-fetching upstream on every poll.
+        q_lat = round(c_lat / 0.05) * 0.05
+        q_lon = round(c_lon / 0.05) * 0.05
+        snap = haversine_distance_nm(c_lat, c_lon, q_lat, q_lon)
+        radius = min(250.0, max(15.0, corner + snap + 5.0))
+        radius = math.ceil(radius / 10.0) * 10.0
+        return [(q_lat, q_lon, radius)]
+    lat_step = 6.5
+    while True:
+        lon_step = lat_step / max(0.3, math.cos(math.radians(c_lat)))
+        lats = []
+        v = math.floor(lamin / lat_step) * lat_step + lat_step / 2.0
+        while v < lamax + lat_step / 2.0:
+            lats.append(max(-82.0, min(82.0, v))); v += lat_step
+        lons = []
+        v = math.floor(lomin / lon_step) * lon_step + lon_step / 2.0
+        while v < lomax + lon_step / 2.0:
+            lons.append(max(-179.0, min(179.0, v))); v += lon_step
+        if len(lats) * len(lons) <= MAX_TILES or lat_step > 30:
+            return [(la, lo, 250.0) for la in lats for lo in lons]
+        lat_step *= 1.35
+
+
+def fetch_adsblol_flights(lamin, lomin, lamax, lomax, zoom=9):
+    """Primary feed: adsb.lol community ADS-B, sub-second positions, ground
+    included, tiled so zoomed-out views cover the whole viewport."""
+    tiles = tile_centers(lamin, lomin, lamax, lomax)
+    merged = {}
+    oldest_ts = time.time()
+    errors = 0
+    if len(tiles) == 1:
+        results = [_get_tile(*tiles[0], zoom)]
+    else:
+        ex = ThreadPoolExecutor(max_workers=10)
+        futs = [ex.submit(_get_tile, la, lo, r, zoom) for la, lo, r in tiles]
+        results = []
+        try:
+            for fut in as_completed(futs, timeout=13.0 if zoom <= 5 else 7.0):
+                try:
+                    results.append(fut.result())
+                except Exception as e:
+                    errors += 1
+                    print(f"[!] adsb.lol tile error: {e}")
+        except FuturesTimeout:
+            errors += 1
+            print("[!] adsb.lol tiles deadline: returning partial coverage, rest fill from cache next poll")
+        ex.shutdown(wait=False)
+    if not results:
+        raise RuntimeError("all adsb.lol tiles failed")
+    for flights, ts in results:
+        oldest_ts = min(oldest_ts, ts)
+        for f in flights:
+            if not (lamin <= f["lat"] <= lamax and lomin <= f["lon"] <= lomax):
+                continue
+            prev = merged.get(f["icao24"])
+            if prev is None or (f.get("seen_pos_s") or 99) < (prev.get("seen_pos_s") or 99):
+                merged[f["icao24"]] = f
+    age = time.time() - oldest_ts
+    status = "live" if age < (16.0 if zoom <= 5 else 11.0 if zoom == 6 else 3.0) and not errors else "cached"
+    return list(merged.values()), status, oldest_ts
+
 
 def fetch_opensky_flights(lamin, lomin, lamax, lomax, force=False):
     now = time.time()
@@ -152,7 +349,7 @@ def fetch_opensky_flights(lamin, lomin, lamax, lomax, force=False):
         f"https://opensky-network.org/api/states/all"
         f"?lamin={lamin:.4f}&lomin={lomin:.4f}&lamax={lamax:.4f}&lomax={lomax:.4f}"
     )
-    req = urllib.request.Request(url, headers={"User-Agent": "SkyTrackOpenRadar/1.1"})
+    req = urllib.request.Request(url, headers={"User-Agent": "SkyTrackOpenRadar/1.2"})
 
     flights = []
     try:
@@ -162,6 +359,9 @@ def fetch_opensky_flights(lamin, lomin, lamax, lomax, force=False):
             states = data.get("states", []) or []
             for s in states:
                 if s[5] is None or s[6] is None:
+                    continue
+                last_pos = s[3] or s[4] or 0
+                if last_pos and time.time() - last_pos > STALE_POSITION_S:
                     continue
 
                 callsign = (s[1] or "").strip()
@@ -190,6 +390,7 @@ def fetch_opensky_flights(lamin, lomin, lamax, lomax, force=False):
                     "vertical_fpm": vr_fpm,
                     "on_ground": bool(s[8]),
                     "squawk": s[14],
+                    "seen_pos_s": round(time.time() - last_pos, 1) if last_pos else None,
                 })
 
         with _cache_lock:
@@ -224,6 +425,44 @@ def fetch_opensky_flights(lamin, lomin, lamax, lomax, force=False):
             if entry and (time.time() - entry["timestamp"]) < 120.0:
                 return entry["flights"], "unavailable_cached", _rate_limit_state["remaining"]
             return [], "unavailable", _rate_limit_state["remaining"]
+
+
+_wide_refreshing = set()
+def fetch_wide_flights(lamin, lomin, lamax, lomax):
+    """Zoomed-out views: one OpenSky bbox call (thousands incl. ground, ~1s)
+    instead of dozens of adsb.lol tiles that throttle. Credit cost ~3/call,
+    so 30s stale-while-revalidate cache; polls answer instantly from cache."""
+    key = f"wide_{round(lamin)}_{round(lomin)}_{round(lamax)}_{round(lomax)}"
+    now = time.time()
+    with _cache_lock:
+        e = _bbox_cache.get(key)
+        if e and now - e["timestamp"] < 30.0:
+            return e["flights"], "live" if now - e["timestamp"] < 35 else "cached", e["timestamp"]
+        if e and now - e["timestamp"] < 300.0:
+            if key not in _wide_refreshing:
+                _wide_refreshing.add(key)
+                threading.Thread(target=_refresh_wide, args=(key, lamin, lomin, lamax, lomax), daemon=True).start()
+            return e["flights"], "cached", e["timestamp"]
+    flights, status, _rem = fetch_opensky_flights(lamin, lomin, lamax, lomax, force=True)
+    if status.startswith(("rate_limited", "unavailable")) and not flights:
+        raise RuntimeError(f"OpenSky wide {status}")
+    ts = time.time()
+    with _cache_lock:
+        _bbox_cache[key] = {"timestamp": ts, "flights": flights}
+    return flights, "live", ts
+
+
+def _refresh_wide(key, lamin, lomin, lamax, lomax):
+    try:
+        flights, status, _rem = fetch_opensky_flights(lamin, lomin, lamax, lomax, force=True)
+        if flights:
+            with _cache_lock:
+                _bbox_cache[key] = {"timestamp": time.time(), "flights": flights}
+    except Exception as e:
+        print(f"[!] OpenSky wide refresh error: {e}")
+    finally:
+        with _cache_lock:
+            _wide_refreshing.discard(key)
 
 
 class FlightRequestHandler(BaseHTTPRequestHandler):
@@ -269,20 +508,12 @@ class FlightRequestHandler(BaseHTTPRequestHandler):
                             center_lon = ((lomin + lomax + 360.0) / 2.0) % 360.0
                             if center_lon > 180.0:
                                 center_lon -= 360.0
-                            lomin = max(-180.0, center_lon - (MAX_OPENSKY_LON_SPAN / 2.0))
-                            lomax = min(180.0, center_lon + (MAX_OPENSKY_LON_SPAN / 2.0))
+                            lomin = max(-180.0, center_lon - 11.0)
+                            lomax = min(180.0, center_lon + 11.0)
                             bbox_clamped = True
 
                         c_lat = (lamin + lamax) / 2.0
                         c_lon = (lomin + lomax) / 2.0
-                        if (lamax - lamin) > MAX_OPENSKY_LAT_SPAN:
-                            lamin = max(-85.0, c_lat - (MAX_OPENSKY_LAT_SPAN / 2.0))
-                            lamax = min(85.0, c_lat + (MAX_OPENSKY_LAT_SPAN / 2.0))
-                            bbox_clamped = True
-                        if (lomax - lomin) > MAX_OPENSKY_LON_SPAN:
-                            lomin = max(-180.0, c_lon - (MAX_OPENSKY_LON_SPAN / 2.0))
-                            lomax = min(180.0, c_lon + (MAX_OPENSKY_LON_SPAN / 2.0))
-                            bbox_clamped = True
                         mode = "bbox"
                     else:
                         raise ValueError("Invalid bbox count")
@@ -300,10 +531,19 @@ class FlightRequestHandler(BaseHTTPRequestHandler):
                 c_lat, c_lon = lat, lon
 
             try:
-                raw_flights, source_status, rem_credits = fetch_adsblol_flights(lamin, lomin, lamax, lomax)
+                if zoom <= 6:
+                    try:
+                        raw_flights, source_status, fetched_at = fetch_wide_flights(lamin, lomin, lamax, lomax)
+                    except Exception as e:
+                        print(f"[!] OpenSky wide error, adsb tile fallback: {e}")
+                        raw_flights, source_status, fetched_at = fetch_adsblol_flights(lamin, lomin, lamax, lomax, zoom=zoom)
+                else:
+                    raw_flights, source_status, fetched_at = fetch_adsblol_flights(lamin, lomin, lamax, lomax, zoom=zoom)
+                rem_credits = None
             except Exception as e:
                 print(f"[!] adsb.lol fetch error, OpenSky fallback: {e}")
                 raw_flights, source_status, rem_credits = fetch_opensky_flights(lamin, lomin, lamax, lomax, force=force)
+                fetched_at = time.time()
             enriched = []
             for f in raw_flights:
                 item = dict(f)
@@ -337,7 +577,7 @@ class FlightRequestHandler(BaseHTTPRequestHandler):
                         "bbox_clamped": bbox_clamped,
                         "total_in_view": total_in_view,
                         "count": len(capped),
-                        "source_status": source_status, "fetched_at": time.time(),
+                        "source_status": source_status, "fetched_at": fetched_at, "data_age_s": round(max(0.0, time.time() - fetched_at), 1),
                         "rate_limit_remaining": rem_credits,
                         "flights": capped,
                     }
@@ -359,7 +599,7 @@ class FlightRequestHandler(BaseHTTPRequestHandler):
                 else:
                     try:
                         url = f"https://api.adsbdb.com/v0/callsign/{urllib.parse.quote(callsign)}"
-                        req = urllib.request.Request(url, headers={"User-Agent": "SkyTrackOpenRadar/1.1"})
+                        req = urllib.request.Request(url, headers={"User-Agent": "SkyTrackOpenRadar/1.2"})
                         with urllib.request.urlopen(req, timeout=8) as resp:
                             data = json.loads(resp.read().decode("utf-8"))
                         fr = (data.get("response") or {}).get("flightroute") if isinstance(data.get("response"), dict) else None
@@ -389,7 +629,7 @@ class FlightRequestHandler(BaseHTTPRequestHandler):
                 else:
                     try:
                         url = f"https://opensky-network.org/api/tracks/all?icao24={icao}&time=0"
-                        req = urllib.request.Request(url, headers={"User-Agent": "SkyTrackOpenRadar/1.1"})
+                        req = urllib.request.Request(url, headers={"User-Agent": "SkyTrackOpenRadar/1.2"})
                         with urllib.request.urlopen(req, timeout=10) as resp:
                             data = json.loads(resp.read().decode("utf-8"))
                         path_pts = [[pt[1], pt[2]] for pt in (data.get("path") or []) if pt[1] is not None and pt[2] is not None]

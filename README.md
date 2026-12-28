@@ -24,3 +24,16 @@ Polling no longer aborts in-flight fetches (frozen stats), markers update in pla
 
 ## v1.1.3 — Dec 28, 2026
 1s polling (server cache 0.9s respecting adsb.lol), 250ms marker interpolation, visible data age in stat pill.
+
+## v1.2.0 (Dec 28, 2026)
+- Wide viewports tiled: adsb.lol 250nm circles on an anchored grid cover the
+  whole bbox (zoomed-out US shows thousands, canvas dots above 500 markers),
+  stale-while-revalidate tile cache, positions older than 20s evicted.
+- Client single-flight polling (1s close zoom, 2-3s wide) - superseded-reply
+  dropping had starved updates when upstream latency exceeded the interval.
+- Continuous pinch zoom (zoomSnap 0, marker zoom animation) - no pop.
+- v1.2.4: zoom<=6 one OpenSky bbox call (thousands incl. ground) 30s SWR
+  cache instead of throttling tile bursts; close zoom adsb.lol+adsb.fi union
+  1s single-flight; stale >20s evicted; marker glide, no landing extrapolation;
+  continuous pinch zoom. GRR terminal ground planes absent from all three
+  feeds checked Dec 28 (transponders off / no ground receiver coverage).

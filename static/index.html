@@ -272,7 +272,7 @@
     let selectedFlightCurrent = false;
     let flightRequestId = 0;
     let flightSourceStatus = "live";
-    let lastFlightFetchAt = 0, flightsReceivedAt = 0;
+    let lastFlightFetchAt = 0, flightsReceivedAt = 0, serverDataAgeAtReceipt = 0, loadInFlight = false, loadQueued = false, selectedAbsentPolls = 0, dotMode = false;
     let map, userMarker, planeMarkersGroup, trailLine, trailOrigin, trailIcao = null, trailAt = 0;
     const planeMarkers = new Map();
 
@@ -420,7 +420,7 @@
     }
 
     function initMap() {
-      map = L.map('map', { zoomControl: false, attributionControl: false, worldCopyJump: true, zoomSnap: 0.25, zoomDelta: 0.5, wheelPxPerZoomLevel: 140, zoomAnimation: true, fadeAnimation: false, markerZoomAnimation: false, bounceAtZoomLimits: false, inertia: true, inertiaDeceleration: 2500 }).setView([userPos.lat, userPos.lon], 9);
+      map = L.map('map', { zoomControl: false, attributionControl: false, worldCopyJump: true, zoomSnap: 0, zoomDelta: 0.25, wheelPxPerZoomLevel: 120, zoomAnimation: true, fadeAnimation: false, markerZoomAnimation: true, bounceAtZoomLimits: false, inertia: true, inertiaDeceleration: 2500 }).setView([userPos.lat, userPos.lon], 9);
       darkLayer = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}', { maxZoom: 16 }).addTo(map);
       satLayer = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', { maxZoom: 18 });
       colorLayer = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19 });
@@ -465,28 +465,37 @@
     function updateDataAge() {
       const el = document.getElementById('stat-count');
       if (!el || !lastFlightFetchAt) return;
-      const age = Math.max(0, (Date.now() - lastFlightFetchAt) / 1000);
+      const age = serverDataAgeAtReceipt + Math.max(0, (Date.now() - lastFlightFetchAt) / 1000);
       el.title = `Data age ${age.toFixed(1)}s`;
       const base = el.innerText.replace(/ · \d+(\.\d+)?s old$/, '');
       el.innerText = `${base} · ${age.toFixed(1)}s old`;
     }
     function interpolateMarkers() {
       if (!flightsReceivedAt) return;
-      const dtH = Math.min(2, (Date.now() - flightsReceivedAt) / 1000) / 3600;
-      if (dtH <= 0) return;
-      flights.forEach(f => {
-        if (f.on_ground || !f.speed_kts) return;
-        const marker = planeMarkers.get(f.icao24);
-        if (!marker) return;
-        const distNm = f.speed_kts * dtH;
-        const rad = f.track * Math.PI / 180;
-        const dLat = distNm * Math.cos(rad) / 60;
-        const dLon = distNm * Math.sin(rad) / (60 * Math.max(0.2, Math.cos(f.lat * Math.PI / 180)));
-        marker.setLatLng([f.lat + dLat, f.lon + dLon]);
+            if (dotMode) return;
+      planeMarkers.forEach(marker => {
+        if (!marker._targetLatLng) return;
+        const cur = marker.getLatLng(), tgt = marker._targetLatLng;
+        const dLa = tgt[0] - cur.lat, dLo = tgt[1] - cur.lng;
+        if (Math.abs(dLa) < 1e-5 && Math.abs(dLo) < 1e-5) { marker.setLatLng(tgt); marker._targetLatLng = null; }
+        else marker.setLatLng([cur.lat + dLa * 0.45, cur.lng + dLo * 0.45]);
       });
     }
 
     async function loadFlights(force = false) {
+      // Single-flight: upstream latency is ~1s+, so firing a new poll every
+      // second and dropping superseded replies starved updates forever
+      // (age climbed, stats froze). Queue one trailing poll instead.
+      if (loadInFlight) { loadQueued = true; return; }
+      loadInFlight = true;
+      try { await loadFlightsOnce(force); }
+      finally {
+        loadInFlight = false;
+        if (loadQueued) { loadQueued = false; loadFlights(false); }
+      }
+    }
+
+    async function loadFlightsOnce(force = false) {
       if (!map) return;
       const requestId = ++flightRequestId;
       try {
@@ -510,7 +519,7 @@
         const data = await res.json();
         if (signal.aborted || requestId !== flightRequestId) return;
         flights = data.flights || [];
-        lastFlightFetchAt = Date.now(); flightsReceivedAt = lastFlightFetchAt;
+        lastFlightFetchAt = Date.now(); flightsReceivedAt = lastFlightFetchAt; serverDataAgeAtReceipt = Number.isFinite(data.data_age_s) ? data.data_age_s : 0;
         flightSourceStatus = data.source_status || 'live';
         refreshSelectedFlight();
 
@@ -550,9 +559,17 @@
       }
     }
 
+    const canvasRenderer = () => L.canvas({ padding: 0.5 });
+    let sharedCanvas = null;
     function renderFlights() {
       if (!map) return;
       if (!planeMarkersGroup) planeMarkersGroup = L.layerGroup().addTo(map);
+      const wantDots = flights.length > 500;
+      if (wantDots !== dotMode) { // rebuild markers in the other style
+        dotMode = wantDots;
+        for (const [, marker] of planeMarkers) planeMarkersGroup.removeLayer(marker);
+        planeMarkers.clear();
+      }
       const query = document.getElementById('search-input').value.trim().toUpperCase();
       const seen = new Set();
       flights.forEach(f => {
@@ -562,10 +579,15 @@
         const planeSvg = `<div class="plane-icon-wrapper"><svg class="plane-svg" style="transform: rotate(${f.track}deg);" viewBox="0 0 24 24" fill="${color}"><path d="M21 16v-2l-8-5V3.5c0-.83-.67-1.5-1.5-1.5S10 2.67 10 3.5V9l-8 5v2l8-2.5V19l-2 1.5V22l3.5-1 3.5 1v-1.5L13 19v-5.5l8 2.5z"/></svg></div>`;
         const existing = planeMarkers.get(f.icao24);
         if (existing) {
-          existing.setLatLng([f.lat, f.lon]);
-          const el = existing.getElement();
-          if (el) el.innerHTML = planeSvg;
+          if (dotMode) existing.setLatLng([f.lat, f.lon]);
+          else existing._targetLatLng = [f.lat, f.lon]; // glide in interpolateMarkers, no jump
+          if (!dotMode) { const el = existing.getElement(); if (el) el.innerHTML = planeSvg; }
           existing.off('click'); existing.on('click', () => openFlightDrawer(f));
+        } else if (dotMode) {
+          if (!sharedCanvas) sharedCanvas = canvasRenderer();
+          const marker = L.circleMarker([f.lat, f.lon], { renderer: sharedCanvas, radius: 3, color: '#0b111e', weight: 0.5, fillColor: color, fillOpacity: 0.95 }).addTo(planeMarkersGroup);
+          marker.on('click', () => openFlightDrawer(f));
+          planeMarkers.set(f.icao24, marker);
         } else {
           const icon = L.divIcon({ className: 'plane-leaflet-icon', html: planeSvg, iconSize: [32, 32], iconAnchor: [16, 16] });
           const marker = L.marker([f.lat, f.lon], { icon }).addTo(planeMarkersGroup);
@@ -594,8 +616,13 @@
     function refreshSelectedFlight() {
       if (!selectedFlight) return;
       const latest = flights.find(f => f.icao24 === selectedFlight.icao24);
-      if (latest) updateFlightDetails(latest);
-      else markSelectedUnavailable('Selected aircraft is absent from the latest viewport feed. Waiting for another position.');
+      if (latest) { selectedAbsentPolls = 0; updateFlightDetails(latest); }
+      else {
+        selectedAbsentPolls++;
+        markSelectedUnavailable(selectedAbsentPolls >= 3
+          ? 'Signal lost — aircraft landed or left coverage. Marker removed; tap another aircraft.'
+          : 'Selected aircraft is absent from the latest feed. Waiting for another position…');
+      }
     }
 
     function openFlightDrawer(f) {
@@ -682,7 +709,11 @@
       setupOrientation();
       runHeadingLoop();
       loadFlights(false);
-      setInterval(() => { if (!document.hidden) loadFlights(false); }, 1000);
+      (function pollLoop() {
+        const z = map ? map.getZoom() : 9;
+        const delay = z <= 6 ? 3000 : z <= 8 ? 2000 : 1000;
+        setTimeout(() => { if (!document.hidden) loadFlights(false); pollLoop(); }, delay);
+      })();
       setInterval(updateDataAge, 250);
       setInterval(interpolateMarkers, 250);
       document.addEventListener('visibilitychange', () => { if (!document.hidden) loadFlights(false); });
