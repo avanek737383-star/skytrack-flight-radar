@@ -70,14 +70,16 @@
       display: inline-flex; align-items: center; gap: 4px; cursor: pointer; white-space: nowrap; flex-shrink: 0;
     }
     @media (max-width: 430px) {
-      #top-bar { padding-left: 10px; padding-right: 10px; }
+      /* Keep the 68px right reserve: Aero's Awake sun overlays that corner,
+         so the pill must never slide under it on phone widths. */
+      #top-bar { padding-left: 10px; padding-right: 68px; }
       .top-row { gap: 4px; }
       .brand-title { font-size: 0.96rem; gap: 4px; }
       .brand-badge { font-size: 0.54rem; padding: 2px 4px; }
       .hud-btn { padding: 5px 7px; font-size: 0.68rem; gap: 3px; }
     }
 
-    .search-row { display: flex; gap: 8px; align-items: center; }
+    .search-row { display: flex; gap: 8px; align-items: center; min-width: 0; }
     .search-input {
       flex: 1; min-width: 0; background: rgba(255, 255, 255, 0.06); border: 1px solid rgba(255, 255, 255, 0.15);
       color: white; padding: 7px 12px; border-radius: 8px; font-size: 0.82rem; outline: none;
@@ -86,7 +88,15 @@
 
     .stat-pill {
       background: rgba(0, 0, 0, 0.4); border: 1px solid rgba(255, 255, 255, 0.1);
-      border-radius: 8px; padding: 6px 10px; font-size: 0.75rem; font-weight: 700; color: var(--accent);
+      border-radius: 8px; padding: 6px 8px; font-size: 0.72rem; font-weight: 700; color: var(--accent);
+      /* Fixed area: digit-count changes in count/age must never resize the
+         pill or squeeze the search box. Counts compact to k, age rounds. */
+      flex: 0 0 156px; width: 156px; white-space: nowrap; overflow: hidden;
+      text-overflow: ellipsis; text-align: center; font-variant-numeric: tabular-nums;
+    }
+    @media (max-width: 430px) {
+      .stat-pill { flex-basis: 148px; width: 148px; font-size: 0.68rem; padding: 6px 4px; }
+      .search-row { gap: 6px; }
     }
 
     /* MAP */
@@ -190,8 +200,8 @@
     <button id="btn-enable-compass" class="hud-btn" style="display:none" type="button">🧭 Tap to enable compass</button>
     <!-- SEARCH & METRIC BAR -->
     <div class="search-row">
-      <input id="search-input" class="search-input" type="text" placeholder="Search airline or flight (e.g. DL, UA, AA, FDX)..." />
-      <div id="stat-count" class="stat-pill">✈️ 0 In Range</div>
+      <input id="search-input" class="search-input" type="text" placeholder="Search flight (DL, UA…)" />
+      <div id="stat-count" class="stat-pill">✈️ 0 In View · 0.0s</div>
     </div>
   </header>
 
@@ -462,13 +472,26 @@
     }
 
 
+    let statBaseText = '✈️ 0 In View';
+    // Age: one decimal while fresh (<10s), whole seconds after, minutes when
+    // badly stale — bounded digit count so the fixed pill never overflows.
+    function formatAge(age) {
+      if (age < 9.95) return age.toFixed(1) + 's';
+      if (age < 120) return Math.round(age) + 's';
+      return Math.round(age / 60) + 'm';
+    }
+    // Counts: exact under 1,000, compact k above (2,500 -> 2.5k).
+    function formatCount(n) {
+      if (n < 1000) return String(n);
+      if (n < 10000) return (n / 1000).toFixed(1).replace(/\.0$/, '') + 'k';
+      return Math.round(n / 1000) + 'k';
+    }
     function updateDataAge() {
       const el = document.getElementById('stat-count');
       if (!el || !lastFlightFetchAt) return;
       const age = serverDataAgeAtReceipt + Math.max(0, (Date.now() - lastFlightFetchAt) / 1000);
       el.title = `Data age ${age.toFixed(1)}s`;
-      const base = el.innerText.replace(/ · \d+(\.\d+)?s old$/, '');
-      el.innerText = `${base} · ${age.toFixed(1)}s old`;
+      el.innerText = `${statBaseText} · ${formatAge(age)}`;
     }
     function interpolateMarkers() {
       if (!flightsReceivedAt) return;
@@ -526,14 +549,16 @@
         const statEl = document.getElementById('stat-count');
         const src = data.source_status || 'live';
         if (src.startsWith('rate_limited')) {
-          statEl.innerText = `⚠️ ${flights.length} (OpenSky 429)`;
+          statBaseText = `⚠️ ${formatCount(flights.length)} (429)`;
         } else if (src.startsWith('unavailable')) {
-          statEl.innerText = `⚠️ ${flights.length} (Feed Busy)`;
+          statBaseText = `⚠️ ${formatCount(flights.length)} (Busy)`;
         } else if ((data.total_in_view || 0) > flights.length) {
-          statEl.innerText = `✈️ ${flights.length}/${data.total_in_view} In View`;
+          statBaseText = `✈️ ${formatCount(flights.length)}/${formatCount(data.total_in_view)} In View`;
         } else {
-          statEl.innerText = `✈️ ${flights.length} In View`;
+          statBaseText = `✈️ ${formatCount(flights.length)} In View`;
         }
+        statEl.title = `${flights.length} shown${data.total_in_view ? ' of ' + data.total_in_view : ''} in view`;
+        updateDataAge();
 
         updateCatchAllSummary();
         renderFlights();

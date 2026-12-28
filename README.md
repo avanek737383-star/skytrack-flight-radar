@@ -37,3 +37,10 @@ Polling no longer aborts in-flight fetches (frozen stats), markers update in pla
   1s single-flight; stale >20s evicted; marker glide, no landing extrapolation;
   continuous pinch zoom. GRR terminal ground planes absent from all three
   feeds checked Dec 28 (transponders off / no ground receiver coverage).
+
+## v1.2.7 — Dec 28, 2026
+In-view/data-age pill fixed width (156px, 148px phone) with tabular digits;
+age rounds to 1 decimal under 10s, whole seconds after, minutes when stale;
+counts compact to k above 1,000. Phone top bar keeps the 68px right reserve
+so Aero's Awake sun never overlaps the pill, and the search box no longer
+resizes as digit counts change.

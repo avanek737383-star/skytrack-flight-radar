@@ -13,6 +13,11 @@ const path=fs.existsSync(__dirname+'/static/index.html')?'/static/index.html':'/
 const html=fs.readFileSync(__dirname+path,'utf8');
 assert(!html.includes('>OPEN RADAR<'));assert(!html.includes('btn-force-reload'));assert(!html.includes('btn-manual-poll'));
 vm.runInContext(html.match(/<script>\s*([\s\S]*?)<\/script>/)[1],ctx);
+assert(html.includes('flex: 0 0 156px'),'pill fixed width');assert(html.includes('padding-right: 68px'),'sun reserve kept on phone');
+assert.equal(vm.runInContext('formatAge(2.64)',ctx),'2.6s');assert.equal(vm.runInContext('formatAge(9.96)',ctx),'10s');
+assert.equal(vm.runInContext('formatAge(28.4)',ctx),'28s');assert.equal(vm.runInContext('formatAge(185)',ctx),'3m');
+assert.equal(vm.runInContext('formatCount(1)',ctx),'1');assert.equal(vm.runInContext('formatCount(2500)',ctx),'2.5k');
+assert.equal(vm.runInContext('formatCount(5320)',ctx),'5.3k');assert.equal(vm.runInContext('formatCount(12000)',ctx),'12k');
 vm.runInContext('map=fakeMap;userMarker=fakeUserMarker;',ctx);
 const flight={icao24:'abc123',callsign:'SKW6271',country:'United States',lat:42,lon:-85,altitude_ft:9000,speed_kts:200,speed_mph:230,vertical_fpm:500,track:20,dist_nm:50,squawk:'1200'};
 ctx.f1=flight;
