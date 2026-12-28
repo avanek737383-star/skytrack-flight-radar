@@ -18,3 +18,6 @@ Primary feed adsb.lol (sub-second positions, ground aircraft included, 6s client
 
 ## v1.1.1 — Dec 28, 2026
 Flyout from/to route via adsbdb callsign lookup (unknown honest for private), speed knots with (MPH) subtext underneath.
+
+## v1.1.2 — Dec 28, 2026
+Polling no longer aborts in-flight fetches (frozen stats), markers update in place, zoomSnap 0.25 clean stop, 5s refresh + visibility reload.

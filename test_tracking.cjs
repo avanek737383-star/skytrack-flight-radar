@@ -1,13 +1,13 @@
 const fs=require('node:fs'),vm=require('node:vm'),assert=require('node:assert/strict');
 const elements=new Map(),listeners={};
 const document={getElementById(id){if(!elements.has(id))elements.set(id,{innerText:'',value:'',style:{},handlers:{},classList:{add(){},remove(){}},addEventListener(e,cb){this.handlers[e]=cb;}});return elements.get(id);},addEventListener(){}};
-function group(){return {addTo(){return this;}};}
+function group(){return {addTo(){return this;},removeLayer(){}};}
 const rotor={style:{}},fakeUserMarker={getElement:()=>({querySelector:()=>rotor}),setLatLng(p){this.pos=p;}};
 const fakeMap={removeLayer(){},getZoom:()=>9,getBounds:()=>({getSouth:()=>40,getWest:()=>-87,getNorth:()=>45,getEast:()=>-83}),flyTo(){}};
 let gpsCallback,response={},requests=[];
 const ctx=vm.createContext({document,window:{screen:{orientation:{angle:0}},addEventListener(e,cb){listeners[e]=cb;},removeEventListener(){}},
  navigator:{geolocation:{watchPosition(cb){gpsCallback=cb;}}},console,AbortController,Date,setTimeout,clearTimeout,requestAnimationFrame(){},
- fakeMap,fakeUserMarker,L:{layerGroup:group,divIcon:o=>o,marker:()=>({addTo(){return this;},on(){}}),polyline(p){return {points:p,addTo(){return this;},setLatLngs(p){this.points=p;},getLatLngs(){return this.points;}};},circleMarker(){return {addTo(){return this;},bindTooltip(){return this;}};}},
+ fakeMap,fakeUserMarker,L:{layerGroup:group,divIcon:o=>o,marker:()=>({addTo(){return this;},on(){},off(){},setLatLng(){},getElement(){return null;}}),polyline(p){return {points:p,addTo(){return this;},setLatLngs(p){this.points=p;},getLatLngs(){return this.points;}};},circleMarker(){return {addTo(){return this;},bindTooltip(){return this;}};}},
  fetch:async(url)=>{requests.push(url);return {ok:true,json:async()=>url.includes('/api/track')?{path:[[41,-86],[41.5,-85.5]]}:response};}});
 const path=fs.existsSync(__dirname+'/static/index.html')?'/static/index.html':'/index.html';
 const html=fs.readFileSync(__dirname+path,'utf8');

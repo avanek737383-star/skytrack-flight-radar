@@ -273,6 +273,7 @@
     let flightRequestId = 0;
     let flightSourceStatus = "live";
     let map, userMarker, planeMarkersGroup, trailLine, trailOrigin, trailIcao = null, trailAt = 0;
+    const planeMarkers = new Map();
 
     let darkLayer, satLayer, colorLayer;
     let layerIndex = 0;
@@ -418,7 +419,7 @@
     }
 
     function initMap() {
-      map = L.map('map', { zoomControl: false, attributionControl: false, worldCopyJump: true }).setView([userPos.lat, userPos.lon], 9);
+      map = L.map('map', { zoomControl: false, attributionControl: false, worldCopyJump: true, zoomSnap: 0.25, zoomDelta: 0.5, wheelPxPerZoomLevel: 140, zoomAnimation: true, fadeAnimation: false, markerZoomAnimation: false, bounceAtZoomLimits: false, inertia: true, inertiaDeceleration: 2500 }).setView([userPos.lat, userPos.lon], 9);
       darkLayer = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}', { maxZoom: 16 }).addTo(map);
       satLayer = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', { maxZoom: 18 });
       colorLayer = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19 });
@@ -463,7 +464,8 @@
       if (!map) return;
       const requestId = ++flightRequestId;
       try {
-        if (flightAbortController) flightAbortController.abort();
+        // Never abort the previous poll: aborting on every move/interval starved
+        // updates (broken pipes, frozen stats). requestId guard drops stale replies.
         flightAbortController = new AbortController();
         const signal = flightAbortController.signal;
 
@@ -523,27 +525,30 @@
 
     function renderFlights() {
       if (!map) return;
-      if (planeMarkersGroup) map.removeLayer(planeMarkersGroup);
-      planeMarkersGroup = L.layerGroup().addTo(map);
-
+      if (!planeMarkersGroup) planeMarkersGroup = L.layerGroup().addTo(map);
       const query = document.getElementById('search-input').value.trim().toUpperCase();
-
+      const seen = new Set();
       flights.forEach(f => {
         if (query && !f.callsign.toUpperCase().includes(query) && !f.country.toUpperCase().includes(query)) return;
-
+        seen.add(f.icao24);
         const color = getAltitudeColor(f.altitude_ft, f.on_ground);
-        const planeSvg = `
-          <div class="plane-icon-wrapper">
-            <svg class="plane-svg" style="transform: rotate(${f.track}deg);" viewBox="0 0 24 24" fill="${color}">
-              <path d="M21 16v-2l-8-5V3.5c0-.83-.67-1.5-1.5-1.5S10 2.67 10 3.5V9l-8 5v2l8-2.5V19l-2 1.5V22l3.5-1 3.5 1v-1.5L13 19v-5.5l8 2.5z"/>
-            </svg>
-          </div>
-        `;
-
-        const icon = L.divIcon({ className: 'plane-leaflet-icon', html: planeSvg, iconSize: [32, 32], iconAnchor: [16, 16] });
-        const marker = L.marker([f.lat, f.lon], { icon }).addTo(planeMarkersGroup);
-        marker.on('click', () => openFlightDrawer(f));
+        const planeSvg = `<div class="plane-icon-wrapper"><svg class="plane-svg" style="transform: rotate(${f.track}deg);" viewBox="0 0 24 24" fill="${color}"><path d="M21 16v-2l-8-5V3.5c0-.83-.67-1.5-1.5-1.5S10 2.67 10 3.5V9l-8 5v2l8-2.5V19l-2 1.5V22l3.5-1 3.5 1v-1.5L13 19v-5.5l8 2.5z"/></svg></div>`;
+        const existing = planeMarkers.get(f.icao24);
+        if (existing) {
+          existing.setLatLng([f.lat, f.lon]);
+          const el = existing.getElement();
+          if (el) el.innerHTML = planeSvg;
+          existing.off('click'); existing.on('click', () => openFlightDrawer(f));
+        } else {
+          const icon = L.divIcon({ className: 'plane-leaflet-icon', html: planeSvg, iconSize: [32, 32], iconAnchor: [16, 16] });
+          const marker = L.marker([f.lat, f.lon], { icon }).addTo(planeMarkersGroup);
+          marker.on('click', () => openFlightDrawer(f));
+          planeMarkers.set(f.icao24, marker);
+        }
       });
+      for (const [id, marker] of planeMarkers) {
+        if (!seen.has(id)) { planeMarkersGroup.removeLayer(marker); planeMarkers.delete(id); }
+      }
     }
 
     function distanceNm(lat, lon) {
@@ -575,7 +580,7 @@
     function updateFlightDetails(f) {
       selectedFlight = f;
       selectedFlightCurrent = true;
-      document.getElementById('drawer-status').innerText = flightSourceStatus === 'live' ? 'Latest received flight data · refreshes every 6 seconds' : `Feed status: ${flightSourceStatus} · values may be delayed`;
+      document.getElementById('drawer-status').innerText = flightSourceStatus === 'live' ? 'Latest received flight data · refreshes every 5 seconds' : `Feed status: ${flightSourceStatus} · values may be delayed`;
       document.getElementById('drawer-callsign').innerText = f.callsign;
       document.getElementById('drawer-country').innerText = `${f.country} • ICAO ${f.icao24.toUpperCase()}`;
       document.getElementById('drawer-alt').innerText = f.on_ground ? 'ON GROUND' : `${f.altitude_ft.toLocaleString()} FT`;
@@ -650,7 +655,8 @@
       setupOrientation();
       runHeadingLoop();
       loadFlights(false);
-      setInterval(() => loadFlights(false), 6000);
+      setInterval(() => { if (!document.hidden) loadFlights(false); }, 5000);
+      document.addEventListener('visibilitychange', () => { if (!document.hidden) loadFlights(false); });
     });
   </script>
 </body>
