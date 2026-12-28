@@ -37,7 +37,8 @@ _track_cache = {}  # icao24 -> {"timestamp": float, "path": list}
 _tile_cache = {}   # tile_key -> {"timestamp": float, "flights": list}
 _tile_refreshing = set()
 _upstream_sem = threading.Semaphore(12)
-_tile_events = {}  # key -> Event set when cold fetch lands  # never self-DoS / rate-limit the feed
+_tile_events = {}  # key -> Event set when cold fetch lands
+_adsblol_backoff_until = 0.0  # never self-DoS / rate-limit the feed
 
 _route_cache = {}  # callsign -> {"timestamp": float, "route": dict|None}
 
@@ -106,7 +107,7 @@ def spatial_sample_flights(flights, lamin, lomin, lamax, lomax, max_count):
 
 def _parse_adsblol(data):
     flights = []
-    for a in data.get("ac", []) or []:
+    for a in (data.get("ac") or data.get("aircraft") or []):  # adsb.lol: ac, adsb.fi: aircraft
         if a.get("lat") is None or a.get("lon") is None:
             continue
         seen = a.get("seen_pos")
@@ -147,44 +148,42 @@ def _fetch_json(url):
 
 
 def _fetch_tile(c_lat, c_lon, radius):
+    """Close zoom: adsb.lol + adsb.fi union, either feed alone suffices
+    (adsb.lol 429s under burst load; adsb.fi carries then, and vice versa).
+    Wide tiles: adsb.lol only."""
+    global _adsblol_backoff_until
+    sources = []
+    if time.time() >= _adsblol_backoff_until:
+        sources.append(("lol", f"https://api.adsb.lol/v2/lat/{c_lat:.4f}/lon/{c_lon:.4f}/dist/{radius:.0f}"))
     if radius <= 60:
-        with ThreadPoolExecutor(max_workers=2) as ex:
-            f_main = ex.submit(_fetch_json, f"https://api.adsb.lol/v2/lat/{c_lat:.4f}/lon/{c_lon:.4f}/dist/{radius:.0f}")
-            f_extra = ex.submit(_fetch_json, f"https://opendata.adsb.fi/api/v2/lat/{c_lat:.4f}/lon/{c_lon:.4f}/dist/{radius:.0f}")
-            flights = _parse_adsblol(f_main.result())
+        sources.append(("fi", f"https://opendata.adsb.fi/api/v2/lat/{c_lat:.4f}/lon/{c_lon:.4f}/dist/{radius:.0f}"))
+    if not sources:
+        sources.append(("fi", f"https://opendata.adsb.fi/api/v2/lat/{c_lat:.4f}/lon/{c_lon:.4f}/dist/{radius:.0f}"))
+    by_id = {}
+    errors = []
+    with ThreadPoolExecutor(max_workers=len(sources)) as ex:
+        futs = {ex.submit(_fetch_json, url): name for name, url in sources}
+        for fut, name in futs.items():
             try:
-                extra = _parse_adsblol(f_extra.result())
+                for f in _parse_adsblol(fut.result()):
+                    prev = by_id.get(f["icao24"])
+                    if prev is None or (f.get("seen_pos_s") or 99) < (prev.get("seen_pos_s") or 99):
+                        by_id[f["icao24"]] = f
             except Exception as e:
-                print(f"[!] adsb.fi union error: {e}")
-                extra = []
-        by_id = {f["icao24"]: f for f in flights}
-        for f in extra:
-            prev = by_id.get(f["icao24"])
-            if prev is None or (f.get("seen_pos_s") or 99) < (prev.get("seen_pos_s") or 99):
-                by_id[f["icao24"]] = f
-        return list(by_id.values())
-    flights = _parse_adsblol(_fetch_json(
-        f"https://api.adsb.lol/v2/lat/{c_lat:.4f}/lon/{c_lon:.4f}/dist/{radius:.0f}"))
-    if False:
-        # Second community feed union at close zoom: catches ground/terminal
-        # aircraft one network's receivers miss (freshest fix wins).
-        try:
-            extra = _parse_adsblol(_fetch_json(
-                f"https://opendata.adsb.fi/api/v2/lat/{c_lat:.4f}/lon/{c_lon:.4f}/dist/{radius:.0f}"))
-            by_id = {f["icao24"]: f for f in flights}
-            for f in extra:
-                prev = by_id.get(f["icao24"])
-                if prev is None or (f.get("seen_pos_s") or 99) < (prev.get("seen_pos_s") or 99):
-                    by_id[f["icao24"]] = f
-            flights = list(by_id.values())
-        except Exception as e:
-            print(f"[!] adsb.fi union error: {e}")
-    return flights
+                errors.append(e)
+                if name == "lol" and "429" in str(e):
+                    _adsblol_backoff_until = time.time() + 45.0
+                    print("[!] adsb.lol 429: backing off 45s, adsb.fi carries close zoom")
+                else:
+                    print(f"[!] {name} feed error: {e}")
+    if not by_id and errors and len(errors) == len(sources):
+        raise errors[0]
+    return list(by_id.values())
 
 
 def _tile_ttl(key, zoom):
     if zoom > 8:
-        return 0.9
+        return 1.8  # poll answers 1s from SWR cache; upstream refresh ~2s
     # Deterministic jitter so a whole tile grid never expires in one burst.
     return (25.0 if zoom <= 5 else 15.0 if zoom == 6 else 4.0 if zoom <= 8 else 2.5) + (hash(key) % 40) / 10.0
 

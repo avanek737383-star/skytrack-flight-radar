@@ -35,3 +35,6 @@ class TilingAndStale(unittest.TestCase):
     def test_low_zoom_limits_hundreds_plus(self):
         self.assertGreaterEqual(sky.zoom_flight_limit(4),2000)
         self.assertGreaterEqual(sky.zoom_flight_limit(6),1000)
+    def test_adsbfi_aircraft_key_parsed(self):
+        out=sky._parse_adsblol({'aircraft':[{'hex':'abc123','lat':43,'lon':-85,'alt_baro':'ground','gs':0,'seen_pos':1}]})
+        self.assertEqual(len(out),1); self.assertTrue(out[0]['on_ground'])
