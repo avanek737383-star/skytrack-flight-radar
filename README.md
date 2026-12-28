@@ -21,3 +21,6 @@ Flyout from/to route via adsbdb callsign lookup (unknown honest for private), sp
 
 ## v1.1.2 — Dec 28, 2026
 Polling no longer aborts in-flight fetches (frozen stats), markers update in place, zoomSnap 0.25 clean stop, 5s refresh + visibility reload.
+
+## v1.1.3 — Dec 28, 2026
+1s polling (server cache 0.9s respecting adsb.lol), 250ms marker interpolation, visible data age in stat pill.

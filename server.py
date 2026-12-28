@@ -99,7 +99,7 @@ def fetch_adsblol_flights(lamin, lomin, lamax, lomax):
     now = time.time()
     with _cache_lock:
         e = _bbox_cache.get(key)
-        if e and now - e["timestamp"] < 4.0:
+        if e and now - e["timestamp"] < 0.9:
             return [f for f in e["flights"] if lamin <= f["lat"] <= lamax and lomin <= f["lon"] <= lomax], "live", None
     url = f"https://api.adsb.lol/v2/lat/{c_lat:.4f}/lon/{c_lon:.4f}/dist/{radius:.0f}"
     req = urllib.request.Request(url, headers={"User-Agent": "SkyTrackOpenRadar/1.1"})
