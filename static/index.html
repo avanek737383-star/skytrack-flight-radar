@@ -79,7 +79,9 @@
       .hud-btn { padding: 5px 7px; font-size: 0.68rem; gap: 3px; }
     }
 
-    .search-row { display: flex; gap: 8px; align-items: center; min-width: 0; }
+    .search-row { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 6px; align-items: stretch; min-width: 0; width: 100%; }
+    .search-row > * { min-width: 0; text-align: center; justify-content: center; }
+    #btn-enable-compass { display: inline-flex; align-items: center; justify-content: center; text-align: center; border-radius: 8px; overflow: hidden; text-overflow: ellipsis; }
     .search-input {
       flex: 1; min-width: 0; background: rgba(255, 255, 255, 0.06); border: 1px solid rgba(255, 255, 255, 0.15);
       color: white; padding: 7px 12px; border-radius: 8px; font-size: 0.82rem; outline: none;
@@ -91,12 +93,14 @@
       border-radius: 8px; padding: 6px 8px; font-size: 0.72rem; font-weight: 700; color: var(--accent);
       /* Fixed area: digit-count changes in count/age must never resize the
          pill or squeeze the search box. Counts compact to k, age rounds. */
-      flex: 0 0 156px; width: 156px; white-space: nowrap; overflow: hidden;
+      width: 100%; white-space: nowrap; overflow: hidden;
       text-overflow: ellipsis; text-align: center; font-variant-numeric: tabular-nums;
     }
     @media (max-width: 430px) {
-      .stat-pill { flex-basis: 148px; width: 148px; font-size: 0.68rem; padding: 6px 4px; }
-      .search-row { gap: 6px; }
+      .stat-pill { font-size: 0.68rem; padding: 6px 2px; }
+      .search-row { gap: 5px; }
+      .search-input { padding: 7px 4px; font-size: 0.72rem; text-align: center; }
+      #btn-enable-compass { padding: 5px 2px; font-size: 0.66rem; }
     }
 
     /* MAP */
@@ -196,12 +200,11 @@
 
   <!-- TOP BAR -->
   <header id="top-bar">
-    <div id="compass-status" role="status">Heading unavailable</div>
-    <button id="btn-enable-compass" class="hud-btn" style="display:none" type="button">🧭 Tap to enable compass</button>
-    <!-- SEARCH & METRIC BAR -->
+    <!-- SEARCH, LIVE-DATA TIMER, COMPASS: equal thirds, border to border -->
     <div class="search-row">
-      <input id="search-input" class="search-input" type="text" placeholder="Search flight (DL, UA…)" />
+      <input id="search-input" class="search-input" type="text" placeholder="Search flight" />
       <div id="stat-count" class="stat-pill">✈️ 0 In View · 0.0s</div>
+      <button id="btn-enable-compass" class="hud-btn" type="button"><span id="compass-status" role="status">🧭 Enable compass</span></button>
     </div>
   </header>
 
@@ -305,25 +308,25 @@
           const resp = await DeviceOrientationEvent.requestPermission();
           if (resp === 'granted') {
             attachOrientationListeners();
-            if (compassBtn) compassBtn.style.display = 'none';
+            /* compass cell doubles as heading readout: keep visible */
             return true;
           }
           if (compassBtn && fromGesture) {
-            compassBtn.style.display = 'inline-flex';
-            compassBtn.innerText = '⚠️ Compass denied — allow Motion & Orientation in Safari settings, then tap';
+            
+            document.getElementById('compass-status').innerText = '🧭 Compass denied — tap to retry';
           }
           return false;
         } catch (e) {
           // On iOS Safari, calling requestPermission() on page load before user gesture throws NotAllowedError.
           // Keep fallback banner visible and arm first-interaction auto-activation.
           if (compassBtn && !orientationAttached) {
-            compassBtn.style.display = 'inline-flex';
+            
           }
           return false;
         }
       } else {
         attachOrientationListeners();
-        if (compassBtn) compassBtn.style.display = 'none';
+        /* compass cell doubles as heading readout: keep visible */
         return true;
       }
     }
@@ -334,7 +337,7 @@
         // iOS requires a user gesture: never request on load (silent denial = blocked banner, no prompt).
 
         if (compassBtn) {
-          compassBtn.style.display = 'inline-flex';
+          
           compassBtn.addEventListener('click', () => requestCompassAccess(true));
         }
         // Automatically activate on the user's very first interaction anywhere on the page
@@ -352,7 +355,7 @@
       } else {
         // Non-iOS (Android Chrome/Firefox, etc.): attach live orientation listeners immediately on load
         attachOrientationListeners();
-        if (compassBtn) compassBtn.style.display = 'none';
+        /* compass cell doubles as heading readout: keep visible */
       }
     }
 
@@ -379,7 +382,7 @@
         deviceHeading = heading;
         deviceHeadingAt = Date.now();
         compassLiveDataSeen = true;
-        document.getElementById('btn-enable-compass').style.display = 'none';
+        
       }
     }
 
@@ -392,10 +395,10 @@
       if (target !== null) {
         currentUserHeading += (((target-currentUserHeading)%360+540)%360-180)*0.18;
         if (rotor) { rotor.style.transform = `rotate(${currentUserHeading}deg)`; rotor.style.opacity = '1'; }
-        document.getElementById('compass-status').innerText = `${deviceFresh ? 'Phone compass' : 'GPS course'}: ${Math.round((target+360)%360)}°`;
+        document.getElementById('compass-status').innerText = `🧭 ${Math.round((target+360)%360)}°${deviceFresh ? '' : ' GPS'}`;
       } else {
         if (rotor) rotor.style.opacity = '0.4';
-        document.getElementById('compass-status').innerText = 'Heading unavailable · enable compass or move for GPS course';
+        document.getElementById('compass-status').innerText = orientationAttached ? '🧭 Heading…' : '🧭 Enable compass';
       }
       requestAnimationFrame(runHeadingLoop);
     }
@@ -404,30 +407,44 @@
 
     let flightAbortController = null;
     let firstGpsCentered = false;
+    let gpsWatchId = null, lastGpsFixAt = 0, gpsTarget = null;
 
     // Geolocation - centers on first lock, then tracks user marker without locking map viewport
+    // Continuous location: watchPosition runs from load, no button press
+    // needed. iOS can silently stall a watch (backgrounding, tunnel, weak
+    // fix), so a watchdog restarts it if no fix lands for 15s, and the
+    // marker glides toward each fix instead of teleporting.
     function startGeolocation() {
       if (!('geolocation' in navigator)) return;
-      navigator.geolocation.watchPosition(
+      if (gpsWatchId !== null && navigator.geolocation.clearWatch) navigator.geolocation.clearWatch(gpsWatchId);
+      gpsWatchId = navigator.geolocation.watchPosition(
         (pos) => {
           const lat = pos.coords.latitude;
           const lon = pos.coords.longitude;
           userPos.lat = lat;
           userPos.lon = lon;
-
-          if (userMarker) userMarker.setLatLng([lat, lon]);
-          gpsHeading = Number.isFinite(pos.coords.heading) ? pos.coords.heading : null;
-          gpsHeadingAt = Date.now();
-          if (selectedFlight && selectedFlightCurrent) updateFlightDetails(selectedFlight);
+          lastGpsFixAt = Date.now();
+          gpsTarget = [lat, lon];
+          if (userMarker && !firstGpsCentered) userMarker.setLatLng([lat, lon]);
+          if (Number.isFinite(pos.coords.heading)) { gpsHeading = pos.coords.heading; gpsHeadingAt = Date.now(); }
+          if (selectedFlight && selectedFlightCurrent) updateFlightDetails(selectedFlight, true);
           if (!firstGpsCentered && map) {
             firstGpsCentered = true;
             map.flyTo([lat, lon], 9, { animate: true, duration: 1.5 });
           }
         },
-        (err) => console.warn(err),
-        { enableHighAccuracy: true, timeout: 12000, maximumAge: 0 }
+        (err) => { console.warn(err); lastGpsFixAt = 0; },
+        { enableHighAccuracy: true, timeout: 20000, maximumAge: 1000 }
       );
     }
+    setInterval(() => {
+      if (document.hidden) return;
+      if (lastGpsFixAt && Date.now() - lastGpsFixAt > 15000) { lastGpsFixAt = Date.now(); startGeolocation(); }
+      if (gpsTarget && userMarker) {
+        const cur = userMarker.getLatLng ? userMarker.getLatLng() : null;
+        if (cur) userMarker.setLatLng([cur.lat + (gpsTarget[0]-cur.lat)*0.35, cur.lng + (gpsTarget[1]-cur.lng)*0.35]);
+      }
+    }, 500);
 
     function initMap() {
       map = L.map('map', { zoomControl: false, attributionControl: false, worldCopyJump: true, zoomSnap: 0, zoomDelta: 0.25, wheelPxPerZoomLevel: 120, zoomAnimation: true, fadeAnimation: false, markerZoomAnimation: true, bounceAtZoomLimits: false, inertia: true, inertiaDeceleration: 2500 }).setView([userPos.lat, userPos.lon], 9);
@@ -493,16 +510,63 @@
       el.title = `Data age ${age.toFixed(1)}s`;
       el.innerText = `${statBaseText} · ${formatAge(age)}`;
     }
+    // Dead reckoning: between 1-3s polls each aircraft keeps moving along
+    // its reported track/speed, and the rendered marker eases toward that
+    // predicted point. A cached/older fix arriving after a live one can no
+    // longer yank the plane backwards (see mergeFlights), so motion is
+    // continuous instead of jump-freeze-jump.
+    function predictedLatLng(f, now) {
+      const ageS = Math.min(12, Math.max(0, (now - (f._receivedAt || now)) / 1000 + (f.seen_pos_s || 0)));
+      if (!f.speed_kts || f.on_ground) return [f.lat, f.lon];
+      const nm = f.speed_kts * ageS / 3600, rad = Math.PI / 180;
+      const dLat = nm * Math.cos(f.track * rad) / 60;
+      const dLon = nm * Math.sin(f.track * rad) / (60 * Math.max(0.2, Math.cos(f.lat * rad)));
+      return [f.lat + dLat, f.lon + dLon];
+    }
     function interpolateMarkers() {
       if (!flightsReceivedAt) return;
-            if (dotMode) return;
+      const now = Date.now();
       planeMarkers.forEach(marker => {
-        if (!marker._targetLatLng) return;
-        const cur = marker.getLatLng(), tgt = marker._targetLatLng;
+        if (!marker._flight) return;
+        const tgt = predictedLatLng(marker._flight, now);
+        const cur = marker.getLatLng();
         const dLa = tgt[0] - cur.lat, dLo = tgt[1] - cur.lng;
-        if (Math.abs(dLa) < 1e-5 && Math.abs(dLo) < 1e-5) { marker.setLatLng(tgt); marker._targetLatLng = null; }
-        else marker.setLatLng([cur.lat + dLa * 0.45, cur.lng + dLo * 0.45]);
+        // Snap only on a genuine teleport (new selection / huge correction);
+        // otherwise ease so feed jitter never shows as a jump.
+        if (Math.abs(dLa) > 0.25 || Math.abs(dLo) > 0.25) marker.setLatLng(tgt);
+        else if (Math.abs(dLa) > 1e-6 || Math.abs(dLo) > 1e-6) marker.setLatLng([cur.lat + dLa * 0.35, cur.lng + dLo * 0.35]);
       });
+      // Trail head follows the smoothed selected marker, not raw fixes.
+      if (trailLine && selectedFlight) {
+        const m = planeMarkers.get(selectedFlight.icao24);
+        if (m) { const pts = trailLine.getLatLngs(); if (pts.length) { pts[pts.length-1] = m.getLatLng(); trailLine.setLatLngs(pts); } }
+      }
+    }
+
+    // Hold-last-good merge: a partial/rate-limited poll must not make
+    // aircraft vanish or flicker back to older cached positions. Aircraft
+    // missing from one poll are kept (dead-reckoning) for a grace window;
+    // a fix older than the one we hold never replaces it.
+    const flightMemory = new Map(); // icao24 -> flight with _receivedAt/_lastSeenAt
+    function mergeFlights(incoming) {
+      const now = Date.now();
+      for (const f of flightMemory.values()) f._presentNow = false;
+      for (const f of incoming) { f._presentNow = true;
+        const prev = flightMemory.get(f.icao24);
+        const newAge = (f.seen_pos_s ?? 0), oldAge = prev ? ((now - prev._receivedAt) / 1000 + (prev.seen_pos_s ?? 0)) : Infinity;
+        if (!prev || newAge <= oldAge + 1.5) { f._receivedAt = now; f._lastSeenAt = now; flightMemory.set(f.icao24, f); }
+        else { prev._lastSeenAt = now; prev._presentNow = true; } // older cached copy: keep held position, note still present
+      }
+      const bounds = map ? map.getBounds() : null;
+      const out = [];
+      for (const [id, f] of flightMemory) {
+        const heldMs = now - f._lastSeenAt;
+        if (heldMs > 9000 && (!selectedFlight || selectedFlight.icao24 !== id)) { flightMemory.delete(id); continue; }
+        if (bounds && heldMs > 0 && !(f.lat >= bounds.getSouth() && f.lat <= bounds.getNorth() && f.lon >= bounds.getWest() && f.lon <= bounds.getEast())
+            && (!selectedFlight || selectedFlight.icao24 !== id)) continue; // panned away: don't inflate count
+        out.push(f);
+      }
+      return out;
     }
 
     async function loadFlights(force = false) {
@@ -541,16 +605,19 @@
         if (!res.ok) throw new Error('Flight feed unavailable');
         const data = await res.json();
         if (signal.aborted || requestId !== flightRequestId) return;
-        flights = data.flights || [];
+        flights = mergeFlights(data.flights || []);
         lastFlightFetchAt = Date.now(); flightsReceivedAt = lastFlightFetchAt; serverDataAgeAtReceipt = Number.isFinite(data.data_age_s) ? data.data_age_s : 0;
         flightSourceStatus = data.source_status || 'live';
         refreshSelectedFlight();
 
         const statEl = document.getElementById('stat-count');
         const src = data.source_status || 'live';
-        if (src.startsWith('rate_limited')) {
+        // Only warn when data is actually old; a one-poll 429/cached flip
+        // with fresh held data must not strobe the pill.
+        const dataOld = serverDataAgeAtReceipt > 6;
+        if (dataOld && src.startsWith('rate_limited')) {
           statBaseText = `⚠️ ${formatCount(flights.length)} (429)`;
-        } else if (src.startsWith('unavailable')) {
+        } else if (dataOld && src.startsWith('unavailable')) {
           statBaseText = `⚠️ ${formatCount(flights.length)} (Busy)`;
         } else if ((data.total_in_view || 0) > flights.length) {
           statBaseText = `✈️ ${formatCount(flights.length)}/${formatCount(data.total_in_view)} In View`;
@@ -589,7 +656,7 @@
     function renderFlights() {
       if (!map) return;
       if (!planeMarkersGroup) planeMarkersGroup = L.layerGroup().addTo(map);
-      const wantDots = flights.length > 500;
+      const wantDots = dotMode ? flights.length > 420 : flights.length > 650; // hysteresis: no rebuild strobe at the threshold
       if (wantDots !== dotMode) { // rebuild markers in the other style
         dotMode = wantDots;
         for (const [, marker] of planeMarkers) planeMarkersGroup.removeLayer(marker);
@@ -604,19 +671,29 @@
         const planeSvg = `<div class="plane-icon-wrapper"><svg class="plane-svg" style="transform: rotate(${f.track}deg);" viewBox="0 0 24 24" fill="${color}"><path d="M21 16v-2l-8-5V3.5c0-.83-.67-1.5-1.5-1.5S10 2.67 10 3.5V9l-8 5v2l8-2.5V19l-2 1.5V22l3.5-1 3.5 1v-1.5L13 19v-5.5l8 2.5z"/></svg></div>`;
         const existing = planeMarkers.get(f.icao24);
         if (existing) {
-          if (dotMode) existing.setLatLng([f.lat, f.lon]);
-          else existing._targetLatLng = [f.lat, f.lon]; // glide in interpolateMarkers, no jump
-          if (!dotMode) { const el = existing.getElement(); if (el) el.innerHTML = planeSvg; }
+          existing._flight = f; // glide/dead-reckon in interpolateMarkers, no jump
+          if (!dotMode && existing._iconKey !== color) { // rebuild icon only on color change, not every poll
+            existing._iconKey = color;
+            const el = existing.getElement(); if (el) el.innerHTML = planeSvg;
+          } else if (!dotMode) {
+            const svg = existing.getElement()?.querySelector('.plane-svg');
+            if (svg && Math.abs(((f.track - (existing._trackShown ?? f.track)) % 360 + 540) % 360 - 180) > 2) {
+              existing._trackShown = f.track; svg.style.transform = `rotate(${f.track}deg)`;
+            }
+          }
+          if (dotMode && existing.setStyle) existing.setStyle({ fillColor: color });
           existing.off('click'); existing.on('click', () => openFlightDrawer(f));
         } else if (dotMode) {
           if (!sharedCanvas) sharedCanvas = canvasRenderer();
           const marker = L.circleMarker([f.lat, f.lon], { renderer: sharedCanvas, radius: 3, color: '#0b111e', weight: 0.5, fillColor: color, fillOpacity: 0.95 }).addTo(planeMarkersGroup);
           marker.on('click', () => openFlightDrawer(f));
+          marker._flight = f;
           planeMarkers.set(f.icao24, marker);
         } else {
           const icon = L.divIcon({ className: 'plane-leaflet-icon', html: planeSvg, iconSize: [32, 32], iconAnchor: [16, 16] });
-          const marker = L.marker([f.lat, f.lon], { icon }).addTo(planeMarkersGroup);
+          const marker = L.marker(predictedLatLng(f, Date.now()), { icon }).addTo(planeMarkersGroup);
           marker.on('click', () => openFlightDrawer(f));
+          marker._flight = f; marker._iconKey = color; marker._trackShown = f.track;
           planeMarkers.set(f.icao24, marker);
         }
       });
@@ -641,12 +718,17 @@
     function refreshSelectedFlight() {
       if (!selectedFlight) return;
       const latest = flights.find(f => f.icao24 === selectedFlight.icao24);
-      if (latest) { selectedAbsentPolls = 0; updateFlightDetails(latest); }
+      if (latest && latest._presentNow) { selectedAbsentPolls = 0; updateFlightDetails(latest); }
       else {
+        // Brief feed gaps (429, partial tiles while panning) hold the last
+        // values and keep dead-reckoning instead of blanking the drawer
+        // and deleting the trail on the first missing poll.
         selectedAbsentPolls++;
-        markSelectedUnavailable(selectedAbsentPolls >= 3
-          ? 'Signal lost — aircraft landed or left coverage. Marker removed; tap another aircraft.'
-          : 'Selected aircraft is absent from the latest feed. Waiting for another position…');
+        if (selectedAbsentPolls >= 6) {
+          markSelectedUnavailable('Signal lost — aircraft landed or left coverage. Marker removed; tap another aircraft.');
+        } else {
+          document.getElementById('drawer-status').innerText = 'Holding last position — feed gap, still tracking…';
+        }
       }
     }
 
@@ -656,10 +738,13 @@
       updateFlightDetails(f);
     }
 
-    function updateFlightDetails(f) {
+    function updateFlightDetails(f, fromGps = false) {
       selectedFlight = f;
       selectedFlightCurrent = true;
-      document.getElementById('drawer-status').innerText = flightSourceStatus === 'live' ? 'Latest received flight data · refreshes every second' : `Feed status: ${flightSourceStatus} · values may be delayed`;
+      const ageS = serverDataAgeAtReceipt;
+      document.getElementById('drawer-status').innerText = ageS <= 6
+        ? 'Live flight data · updating every second'
+        : `Feed delayed · data ${formatAge(ageS)} old · holding best position`;
       document.getElementById('drawer-callsign').innerText = f.callsign;
       document.getElementById('drawer-country').innerText = `${f.country} • ICAO ${f.icao24.toUpperCase()}`;
       document.getElementById('drawer-alt').innerText = f.on_ground ? 'ON GROUND' : `${f.altitude_ft.toLocaleString()} FT`;
@@ -699,7 +784,18 @@
 
     async function drawTrail(f) {
       if (trailIcao === f.icao24 && Date.now() - trailAt < 60000 && trailLine) {
-        const pts = trailLine.getLatLngs(); pts.push([f.lat, f.lon]); trailLine.setLatLngs(pts); return;
+        const pts = trailLine.getLatLngs();
+        const last = pts[pts.length - 1];
+        const lastLat = Array.isArray(last) ? last[0] : last.lat, lastLon = Array.isArray(last) ? last[1] : last.lng;
+        const jumpNm = Math.hypot((f.lat - lastLat) * 60, (f.lon - lastLon) * 60 * Math.cos(f.lat * Math.PI / 180));
+        // Append only real progress: skip duplicates, sub-step jitter, and
+        // impossible jumps from a stale cached fix flipping back in.
+        if (jumpNm > 0.03 && jumpNm < Math.max(2, (f.speed_kts || 250) / 120)) {
+          pts.push([f.lat, f.lon]);
+          if (pts.length > 600) pts.splice(0, pts.length - 600);
+          trailLine.setLatLngs(pts);
+        }
+        return;
       }
       trailIcao = f.icao24; trailAt = Date.now();
       try {
@@ -740,7 +836,7 @@
         setTimeout(() => { if (!document.hidden) loadFlights(false); pollLoop(); }, delay);
       })();
       setInterval(updateDataAge, 250);
-      setInterval(interpolateMarkers, 250);
+      setInterval(interpolateMarkers, 120);
       document.addEventListener('visibilitychange', () => { if (!document.hidden) loadFlights(false); });
     });
   </script>

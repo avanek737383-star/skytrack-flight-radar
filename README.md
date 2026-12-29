@@ -44,3 +44,6 @@ age rounds to 1 decimal under 10s, whole seconds after, minutes when stale;
 counts compact to k above 1,000. Phone top bar keeps the 68px right reserve
 so Aero's Awake sun never overlaps the pill, and the search box no longer
 resizes as digit counts change.
+
+## v1.2.8 — Dec 29, 2026
+Plane glitchiness fix (Lansing drive video): dead-reckoning glide between polls, hold-last-good merge (partial/429 polls no longer vanish aircraft or flip back to older cached fixes), selected drawer holds values/trail through brief feed gaps instead of blanking, trail appends only real progress (duplicate/outlier rejection, head follows smoothed marker), dot-mode hysteresis, icon rebuild only on color change, truthful age-based feed status. Location: continuous watchPosition from load (no button) + 15s stall watchdog restart + smooth marker glide. Header: search / live-data timer / compass button in equal thirds border-to-border, compass cell doubles as heading readout; iOS still requires a tap for orientation permission, armed on first interaction anywhere.
